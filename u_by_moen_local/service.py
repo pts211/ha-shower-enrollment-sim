@@ -1,21 +1,23 @@
-"""LAN registration and session service for one shower, simulated by default.
+"""Local Control for U by Moen: the converter service.
 
-Options `serial`, `api_host` and `cluster` name one bench controller in place of the
-simulated one. A controller sends its firmware keys when it registers. They are
-kept per serial in the app's private key archive (`keystore.py`), which removing a
-shower does not touch, so a firmware package can be made for that controller. They
-are never logged or shown. Only a short fingerprint of each is
-printed so the owner can compare them with keys captured earlier.
+Unofficial. Not affiliated with or endorsed by Moen.
 
-Runs when the app option `mode` is `service`. Only the configured peer
-address may connect, only the synthetic serial may register, and only
-with the invitation whose SHA-256 the owner entered in the app options.
-After registration the shower gets a private realtime channel on a
-second port. The service sends `ping`, and `upgrade` only when the
-option `allow_updates` is on, the owner confirms on the setup page, the
-shower is idle and the image is on the allowed list in `updates.py`.
-There is no water, settings or reboot command and no relay to Moen.
-Credentials are stored as hashes. Nothing secret is logged.
+A stock controller only talks to a Moen-style service. This one runs on the
+owner's Home Assistant and plays that part for as long as it takes to move a
+shower to local control:
+
+1. The phone app sets the controller up with this service's address and a
+   one-use invitation issued by the setup page.
+2. The controller registers here. Its firmware keys arrive with the
+   registration and go into the key archive (`keystore.py`), per serial.
+3. It opens its realtime channel here, on a second port, and reports state.
+4. When the owner confirms on the page, the service sends the stock `upgrade`
+   command for an image on the allowed list in `updates.py`.
+
+One shower passes through at a time. The archive keeps keys for every shower
+that has. The service sends `ping` and, under the limits above, `upgrade`.
+It has no water, settings or reboot command and no relay to Moen. Credentials
+are stored as hashes. Keys and credentials are never logged.
 """
 import asyncio
 import base64
@@ -41,21 +43,55 @@ except ImportError:
     import setup_flow
     import updates
 
-DOMAIN = 'shower-sim.invalid'
-SERIAL = '9990001'  # synthetic. Never a bench or production controller.
+DOMAIN = 'shower-sim.invalid'  # the PC test harness's name for this service
+SERIAL = '9990001'  # the PC test harness's synthetic serial. Never a real controller.
 PORT = 8443
 REALTIME_PORT = 8444
 PAGE_PORT = 8099
 INGRESS_PROXY = '172.30.32.2'  # the only address HA ingress connects from
 # The stock client derives its realtime host from this cluster name.
-CLUSTER = 'us2'
+# The default names no real Pusher cluster, so a home without a matching
+# local DNS entry reaches nothing.
+CLUSTER = 'local'
 REALTIME_HOST = f'ws-{CLUSTER}.pusher.com'
 APP_KEY = '51a0000000000000051a'  # synthetic, only shapes the WebSocket path
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
 
+# Where a household's own devices live. Nothing else may connect when no peer is set.
+HOME_NETWORKS = [ipaddress.ip_network(block) for block in (
+    '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '127.0.0.0/8',
+    'fc00::/7', 'fe80::/10', '::1/128')]
+
+
 def digest(text):
     return sha256(text.encode()).hexdigest()
+
+
+def tls(root, name):
+    """A throwaway certificate and the cipher the stock client negotiates. It checks neither."""
+    from datetime import datetime, timezone
+    import ssl
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    key = rsa.generate_private_key(65537, 2048)
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, name)])
+    cert = (x509.CertificateBuilder().issuer_name(subject).subject_name(subject)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(datetime(2010, 1, 1, tzinfo=timezone.utc))
+            .not_valid_after(datetime(2040, 1, 1, tzinfo=timezone.utc))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+            .sign(key, hashes.SHA256()))
+    pem = serialization.Encoding.PEM
+    path = Path(root) / 'listener.pem'
+    path.write_bytes(cert.public_bytes(pem) + key.private_bytes(
+        pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.set_ciphers('AES128-SHA256')
+    ctx.load_cert_chain(path)
+    path.unlink()
+    return ctx
 
 
 def compact(obj):
@@ -92,50 +128,85 @@ async def ws_read(reader, limit=16384):
 
 class Registrar:
     def __init__(self, store, peer, invitation_sha256, publisher=None, *,
-                 serial=SERIAL, api_host=DOMAIN, cluster=CLUSTER, config=None, allow_updates=False):
-        ipaddress.ip_address(peer)
-        if not re.fullmatch(r'[0-9]{6,10}', serial) or not re.fullmatch(r'[a-z0-9]{2,12}', cluster) \
-                or not re.fullmatch(r'[a-z0-9.-]{4,56}', api_host):
+                 serial=None, api_host=DOMAIN, cluster=CLUSTER, config=None, allow_updates=False,
+                 publishers=None):
+        """`peer` limits clients to one address. Empty allows any private address.
+
+        `serial` pins the one serial that may register. Without it the first
+        invited controller's serial is adopted until the shower is removed.
+        """
+        if peer:
+            ipaddress.ip_address(peer)
+        if (serial is not None and not re.fullmatch(r'[0-9]{6,10}', serial)) \
+                or not re.fullmatch(r'[a-z0-9]{2,12}', cluster) or not re.fullmatch(r'[a-z0-9.-]{4,56}', api_host):
             raise ValueError('serial, cluster or api_host is malformed')
-        self.serial, self.api_host, self.cluster = serial, api_host, cluster
-        self.simulated = serial == SERIAL
-        self.label = ('Simulated shower ' if self.simulated else 'Shower ') + serial
+        self.pinned, self.api_host, self.cluster = serial, api_host, cluster
         # Empty means invitations come only from the setup page.
         if invitation_sha256 and (len(invitation_sha256) != 64
                                   or set(invitation_sha256) - set('0123456789abcdef')):
             raise ValueError('invitation_sha256 must be 64 lowercase hex characters')
-        self.store, self.peer, self.invitation = Path(store), peer, invitation_sha256 or None
-        self.state = {'invitation': None, 'token': None, 'channel': None,
+        self.store, self.peer, self.invitation = Path(store), peer or None, invitation_sha256 or None
+        self.state = {'invitation': None, 'token': None, 'channel': None, 'serial': serial,
                       'registrations': 0, 'returns': 0, 'auth_checks': 0}
+        self.allow_updates = bool(allow_updates)
         # Firmware keys live apart from the registration and outlast it.
         self.archive = keystore.Archive(Path(store).with_name('keys.json'))
-        self.allow_updates = bool(allow_updates)
-        self.updater = updates.Updater(config, serial)
         if self.store.is_file():
             saved = json.loads(self.store.read_text())
             # A new invitation hash in the options starts a new test profile.
-            # A registration belongs to one controller. Another serial starts clean.
-            if saved.get('serial', SERIAL) == self.serial and (
+            # A registration belongs to one controller. Another pinned serial starts clean.
+            if (serial is None or saved.get('serial') == serial) and (
                     self.invitation is None or saved.get('invitation') == self.invitation):
                 self.state.update({k: saved[k] for k in self.state if k in saved})
-            if saved.get('keys'):  # 0.8.0 kept them with the registration
-                self.archive.put(saved.get('serial', SERIAL), saved['keys'])
-                if saved.get('serial', SERIAL) == self.serial:
-                    self.save()  # rewrite without them
                 self.invitation = self.invitation or self.state['invitation']
+            if saved.get('keys') and saved.get('serial'):  # 0.8.0 kept them with the registration
+                self.archive.put(saved['serial'], saved['keys'])
+                if saved.get('serial') == self.state['serial']:
+                    self.save()  # rewrite without them
+        # Read-only HA entities. Without a broker the snapshot is still kept for status.
+        self._publishers = publishers or (lambda number: entities.Publisher(number, lambda *_: None))
+        self._fixed_publisher = publisher is not None
+        self.publisher = publisher or (self._publishers(self.serial) if self.serial
+                                       else entities.Publisher('none', lambda *_: None))
+        self.updater = updates.Updater(config, self.serial)
         self.rejected = 0
         self.live = dict(connected=False, subscribed=False, sessions=0, reports=0,
                          firmware=None, ping_sent=False, pong=False)
         self._ping = None
-        # Read-only HA entities. Without a broker the snapshot is still kept for status.
-        self.publisher = publisher or entities.Publisher(serial, lambda *_: None)
         self._authorized = False  # a credential-checked channel request since the last subscribe
         self._writer = None
         self._owner = None        # the session that owns the live state
         self._challenger = False  # one more connection may wait to replace a dead session
         self._send = None         # sends one event to the live session
         self._channel = None
-        self.flow = setup_flow.SetupFlow(self, serial, 'https://' + api_host, digest)
+        self.flow = setup_flow.SetupFlow(self, self.serial, 'https://' + api_host, digest)
+
+    @property
+    def serial(self):
+        return self.state['serial']
+
+    @property
+    def label(self):
+        return f'Shower {self.serial}' if self.serial else 'No shower'
+
+    def adopt(self, serial):
+        """Bind the service to the controller that is registering."""
+        self.state['serial'] = serial
+        self.updater.serial = serial
+        if not self._fixed_publisher and self.publisher.serial != serial:
+            if getattr(self.publisher, 'close', None):
+                self.publisher.close()
+            self.publisher = self._publishers(serial)
+
+    def allowed(self, remote):
+        """The configured peer, or any private address when none is configured."""
+        if self.peer:
+            return remote == self.peer
+        try:
+            address = ipaddress.ip_address(remote)
+        except ValueError:
+            return False
+        return any(address in network for network in HOME_NETWORKS)
 
     def save(self):
         # Credential hashes only. Owner-only where the platform allows.
@@ -144,7 +215,7 @@ class Registrar:
             self.store.chmod(0o600)
         except OSError:
             pass
-        self.store.write_text(json.dumps(dict(self.state, serial=self.serial)))
+        self.store.write_text(json.dumps(self.state))
 
     def invite(self, invitation_sha256):
         """A one-use invitation issued by the setup page."""
@@ -153,17 +224,18 @@ class Registrar:
 
     def remove(self):
         """Forget the registered shower. It must go through setup again. Its keys are kept."""
+        print('Removed', self.label, flush=True)
         self.invitation = None
-        self.state.update(invitation=None, token=None, channel=None,
+        self.state.update(invitation=None, token=None, channel=None, serial=self.pinned,
                           registrations=0, returns=0, auth_checks=0)
         self.updater.reset()
+        self.updater.serial = self.pinned
         self.save()
         if self._writer:
             self._writer.close()
-        print('Removed', self.label, flush=True)
 
     def status(self):
-        return {'serial': self.serial, 'simulated': self.simulated, 'api_host': self.api_host,
+        return {'serial': self.serial, 'api_host': self.api_host,
                 'realtime_host': f'ws-{self.cluster}.pusher.com', 'registered': self.state['token'] is not None,
                 'registrations': self.state['registrations'],
                 'returns': self.state['returns'], 'auth_checks': self.state['auth_checks'],
@@ -201,19 +273,10 @@ class Registrar:
             digest(request.headers.get('Shower-Token', '')), token)
 
     async def handle(self, request):
-        if request.remote != self.peer:
+        if not self.allowed(request.remote):
             self.refuse('unexpected source address')
-        if request.method == 'GET' and request.path == '/sim/status':
+        if request.method == 'GET' and request.path == '/status':
             return web.json_response(self.status())
-        if request.path == '/carrier/next' and request.method == 'GET':
-            return web.json_response({'job': self.flow.next_job()})
-        if request.path == '/carrier/result' and request.method == 'POST':
-            try:
-                reply = await request.json()
-                accepted = self.flow.result(int(reply['id']), int(reply['status']), str(reply.get('body', '')))
-            except (ValueError, KeyError, TypeError):
-                raise web.HTTPBadRequest() from None
-            return web.json_response({'accepted': accepted})
         if request.host.split(':')[0] != self.api_host:
             self.refuse('unexpected host name')
         if request.method == 'POST' and request.path == '/v7/showers':
@@ -228,10 +291,12 @@ class Registrar:
                 held = updates.read_keys(form)
             except updates.UpdateError:
                 self.refuse('registration fields')
+            number = form.get('shower[serial_number]', '')
             if not (invited and len(pairs) == len(form)
-                    and form.get('shower[serial_number]') == self.serial
+                    and (number == self.pinned if self.pinned else re.fullmatch(r'[0-9]{6,10}', number))
                     and form.get('shower[current_firmware_version]') == '3.3.0'):
                 self.refuse('registration fields')
+            self.adopt(number)
             ticket = secrets.token_hex(32)
             self.state.update(invitation=self.invitation, token=digest(ticket), registrations=1)
             self.save()
@@ -240,10 +305,9 @@ class Registrar:
                                              'same': 'with the firmware keys already archived',
                                              'changed': 'with DIFFERENT firmware keys. Both sets are kept'}[kept],
                   flush=True)
-            if not self.simulated:
-                # Fingerprints only: sha256(name + value), first twelve hex characters.
-                for name, value in keys:
-                    print('Key fingerprint', name, digest(name + ':' + value)[:12], 'length', len(value), flush=True)
+            if held:
+                for name, mark in keystore.fingerprints(held).items():
+                    print('Key fingerprint', name, mark, flush=True)
 
             return web.json_response({'shower_token': ticket}, status=201, dumps=compact)
         if request.path in ('/v3/credentials', '/v3/pusher-auth', '/v2/capabilities'):
@@ -291,7 +355,7 @@ class Registrar:
         # authorized with the saved credential.
         challenger = False
         try:
-            if writer.get_extra_info('peername')[0] != self.peer or (live['connected'] and self._challenger):
+            if not self.allowed(writer.get_extra_info('peername')[0]) or (live['connected'] and self._challenger):
                 self.rejected += 1
                 return
             if live['connected']:
@@ -430,10 +494,6 @@ class Registrar:
 def page_app(registrar, allowed):
     """The setup page. Reached only through HA ingress, which authenticates the user."""
     html = Path(__file__).with_name('setup.html').read_text(encoding='utf-8')
-    if not registrar.simulated:
-        html = html.replace('Simulated shower only. Nothing on this page reaches a real controller or valve.',
-                            f'Bench controller {registrar.serial}. This service can send it a ping and, '
-                            'when you confirm below, a firmware package from the allowed list.')
     flow = registrar.flow
 
     @web.middleware
@@ -448,7 +508,8 @@ def page_app(registrar, allowed):
         return web.Response(text=html, content_type='text/html')
 
     def view():
-        shown = dict(flow.view(), update=registrar.updater.view(), images=[], keys=registrar.archive.listing())
+        shown = dict(flow.view(), update=registrar.updater.view(), images=[], keys=registrar.archive.listing(),
+                     serial=registrar.serial, delivery=registrar.allow_updates)
         if registrar.allow_updates and shown['stage'] in ('registered', 'connected'):
             shown['images'] = registrar.updater.available()
         return shown
@@ -469,17 +530,6 @@ def page_app(registrar, allowed):
             await registrar.start_update(image)
         except updates.UpdateError as error:
             return web.json_response(dict(view(), update={'stage': 'refused', 'message': str(error), 'image': None}))
-        return web.json_response(view())
-
-    async def start(request):
-        try:
-            form = await request.json()
-            flow.start(*(str(form[key]) for key in ('pin', 'ssid', 'password', 'name')))
-        except setup_flow.phone.SetupError as error:
-            return web.json_response({'stage': 'failed', 'message': str(error)})
-        except (ValueError, KeyError, TypeError):
-            raise web.HTTPBadRequest() from None
-        print('Setup started from the page', flush=True)
         return web.json_response(view())
 
     async def app_link(request):
@@ -521,7 +571,6 @@ def page_app(registrar, allowed):
     app = web.Application(client_max_size=262144, middlewares=[only_ingress])
     app.router.add_get('/', index)
     app.router.add_get('/state', state)
-    app.router.add_post('/start', start)
     app.router.add_post('/remove', remove)
     app.router.add_post('/app-link', app_link)
     app.router.add_post('/update', update)
@@ -532,41 +581,42 @@ def page_app(registrar, allowed):
 
 async def serve(options, store, host='0.0.0.0', port=PORT, realtime_port=REALTIME_PORT,
                 page_host='0.0.0.0', page_from=(INGRESS_PROXY,), config='/config'):
-    try:  # test certificate and the cipher the stock client negotiates
-        from .run import tls
-    except ImportError:
-        from run import tls
-    publisher = None
+    api_host = options.get('api_host') or ''
+    if not api_host:
+        raise SystemExit('Set the option api_host to the name or address showers use to reach this service.')
+    publishers = None
     if options.get('publish_entities'):
         settings = await entities.broker()
         if settings:
-            publisher = entities.connect(options.get('serial') or SERIAL, settings)
+            publishers = lambda serial: entities.connect(serial, settings)  # noqa: E731
         else:
             print('No MQTT service from Supervisor. Entities are not published.', flush=True)
-    registrar = Registrar(store, options['peer'], options.get('invitation_sha256') or '', publisher,
-                          serial=options.get('serial') or SERIAL, api_host=options.get('api_host') or DOMAIN,
+    registrar = Registrar(store, options.get('peer') or '', options.get('invitation_sha256') or '',
+                          serial=options.get('serial') or None, api_host=api_host,
                           cluster=options.get('cluster') or CLUSTER, config=config,
-                          allow_updates=options.get('allow_updates'))
+                          allow_updates=options.get('allow_updates'), publishers=publishers)
     app = web.Application(client_max_size=4096)
     app.router.add_route('*', '/{path:.*}', registrar.handle)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     with TemporaryDirectory() as tmp:
-        context = tls(Path(tmp))
+        context = tls(tmp, api_host)
     await web.TCPSite(runner, host, port, ssl_context=context).start()
     realtime = await asyncio.start_server(registrar.realtime, host, realtime_port, ssl=context)
     pages = web.AppRunner(page_app(registrar, page_from), access_log=None)
     await pages.setup()
     await web.TCPSite(pages, page_host, PAGE_PORT).start()
-    print(f'Service for {registrar.label}: host {registrar.api_host}, registration on port {port}, '
-          f'realtime on port {realtime_port}. Peer {registrar.peer}. '
-          f'Registered: {registrar.status()["registered"]}. '
+    print(f'Converter service: showers reach it as {registrar.api_host} and {registrar.status()["realtime_host"]}, '
+          f'ports {port} and {realtime_port}. '
+          f'{"Only " + registrar.peer + " may connect" if registrar.peer else "Any private address may connect"}. '
+          f'{registrar.label}{" is registered" if registrar.status()["registered"] else ""}. '
+          f'Keys held for {len(registrar.archive.records)} controller(s). '
           f'Firmware delivery {"on" if registrar.allow_updates else "off"}.', flush=True)
     try:
         await asyncio.Event().wait()
     finally:
         realtime.close()
-        if publisher:
-            publisher.close()
+        if getattr(registrar.publisher, 'close', None):
+            registrar.publisher.close()
         await pages.cleanup()
         await runner.cleanup()

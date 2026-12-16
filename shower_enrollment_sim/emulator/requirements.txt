@@ -1,4 +1,0 @@
-unicorn>=2.1,<2.2
-capstone>=5,<6
-numpy
-Pillow

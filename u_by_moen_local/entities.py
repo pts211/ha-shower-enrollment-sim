@@ -9,7 +9,7 @@ import re
 import time
 
 PORTS = range(1, 5)
-PREFIX = 'shower_sim'
+PREFIX = 'u_by_moen_local'
 
 
 def project(report, previous):
@@ -41,11 +41,9 @@ def project(report, previous):
 def discovery(serial):
     """Config topics and payloads for one device with read-only entities."""
     base = f'{PREFIX}/{serial}'
-    simulated = serial == '9990001'
-    device = {'identifiers': [f'{PREFIX}_{serial}'],
-              'name': ('Simulated shower ' if simulated else 'Shower ') + serial,
-              'manufacturer': 'Shower simulator' if simulated else 'Local shower service',
-              'model': 'TS3304TB (emulated stock 3.3.0)' if simulated else 'TS3304TB'}
+    device = {'identifiers': [f'{PREFIX}_{serial}'], 'name': 'Shower ' + serial,
+              'manufacturer': 'Local Control for U by Moen (unofficial)',
+              'model': 'U by Moen controller, stock firmware'}
     common = {'state_topic': base + '/state', 'device': device,
               'availability_topic': base + '/availability'}
 

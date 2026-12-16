@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shower setup</title>
+<title>Local Control for U by Moen</title>
 <style>
   :root { color-scheme: light dark; --accent: #1f6feb; --line: color-mix(in srgb, currentColor 22%, transparent); }
   * { box-sizing: border-box; }
@@ -40,34 +40,23 @@
 </head>
 <body>
 <main>
-  <h1>Set up a shower</h1>
-  <p class="note">Simulated shower only. Nothing on this page reaches a real controller or valve.</p>
+  <h1>Local Control for U by Moen</h1>
+  <p class="note">Unofficial. Not affiliated with or endorsed by Moen. This page moves one shower at a time
+    to local control and keeps its firmware keys.</p>
 
   <section id="form-view" hidden>
     <div class="card">
-      <b>On an Android phone</b>
-      <p class="note" style="margin:.25rem 0 0">The setup app talks to the controller directly. Your PIN and Wi-Fi password stay on the phone.</p>
+      <b>Add a shower</b>
+      <ol>
+        <li>Install the <b>Shower setup</b> app on an Android phone that is signed in to this Home Assistant.</li>
+        <li>On the controller, hold <b>Temperature Up</b> until it shows a PIN. A controller that is already
+          set up needs a factory reset first.</li>
+        <li>Open this page on that phone and tap the button. The app asks for your Wi-Fi and the PIN.
+          They stay on the phone.</li>
+      </ol>
       <button id="app" type="button">Set up with the Android app</button>
     </div>
-    <p class="note" style="margin-top:1.25rem">Or enter the details here, when a relay near the controller is available.</p>
-    <ol>
-      <li>On the controller, hold <b>Temperature Up</b> until it shows a four-character PIN.</li>
-      <li>Enter that PIN and the Wi-Fi network the shower should join.</li>
-    </ol>
     <div id="error" class="card error" role="alert" hidden></div>
-    <form id="form" autocomplete="off">
-      <label for="pin">PIN on the controller</label>
-      <input id="pin" name="pin" maxlength="4" minlength="4" required inputmode="text"
-             autocapitalize="characters" spellcheck="false" pattern="[2-9A-HJ-NP-Za-hj-np-z]{4}"
-             title="Four characters. The PIN never uses 0, 1, I or O.">
-      <label for="ssid">Wi-Fi name</label>
-      <input id="ssid" name="ssid" maxlength="32" required autocapitalize="none" spellcheck="false">
-      <label for="password">Wi-Fi password</label>
-      <input id="password" name="password" type="password" maxlength="64" required autocomplete="off">
-      <label for="name">Shower name</label>
-      <input id="name" name="name" maxlength="30" value="Shower">
-      <button id="go">Set up shower</button>
-    </form>
   </section>
 
   <section id="progress-view" hidden>
@@ -79,10 +68,8 @@
     </div>
     <div class="card">
       <ul class="steps">
-        <li data-step="session">Checking the PIN with the controller</li>
-        <li data-step="send">Sending the Wi-Fi details, encrypted</li>
-        <li data-step="sent">Waiting for the shower to join and register</li>
-        <li data-step="registered">Registered with Home Assistant</li>
+        <li data-step="sent">Waiting for the shower to join your Wi-Fi and register</li>
+        <li data-step="registered">Registered here, firmware keys saved</li>
         <li data-step="connected">Connected</li>
       </ul>
     </div>
@@ -124,7 +111,7 @@
   </section>
 </main>
 <script>
-const order = ['session', 'send', 'sent', 'registered', 'connected'];
+const order = ['sent', 'registered', 'connected'];
 const $ = id => document.getElementById(id);
 const api = (path, options) => fetch(path, options).then(async r => ({ ok: r.ok, data: await r.json() }));
 
@@ -146,7 +133,7 @@ function render(view) {
   renderUpdate(view);
   renderKeys(view);
   const e = view.entities || {};
-  const facts = [['Firmware', view.firmware], ['Mode', e.mode],
+  const facts = [['Serial', view.serial], ['Firmware', view.firmware], ['Mode', e.mode],
                  ['Water', e.current == null ? null : e.current + ' °F'],
                  ['Target', e.target == null ? null : e.target + ' °F'],
                  ['Outlets on', e.outlet_1 ? [1, 2, 3, 4].filter(i => e['outlet_' + i] === 'ON').join(', ') || 'none' : null]]
@@ -168,8 +155,11 @@ const updateText = {
 function renderUpdate(view) {
   const update = view.update || { stage: 'idle' }, images = view.images || [];
   const busy = update.stage in updateText;
-  $('update-card').hidden = !(images.length || update.stage !== 'idle');
-  $('update-status').textContent = updateText[update.stage] || update.message || 'No update in progress.';
+  const settled = view.stage === 'registered' || view.stage === 'connected';
+  $('update-card').hidden = !(settled || update.stage !== 'idle');
+  const idle = !view.delivery ? 'Firmware delivery is turned off in this app\'s options.'
+    : !images.length ? 'No firmware image is in this app\'s configuration folder.' : 'No update in progress.';
+  $('update-status').textContent = updateText[update.stage] || update.message || idle;
   $('update-form').hidden = busy || !images.length || view.stage !== 'connected';
   const select = $('update-image');
   if (select.options.length !== images.length)
@@ -232,16 +222,6 @@ $('key-import').addEventListener('click', async () => {
 async function refresh() {
   try { render((await api('state')).data); } catch (error) { /* keep the last view while offline */ }
 }
-
-$('form').addEventListener('submit', async event => {
-  event.preventDefault();
-  $('go').disabled = true;
-  const body = JSON.stringify(Object.fromEntries(new FormData($('form'))));
-  const { data } = await api('start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-  $('password').value = '';
-  $('go').disabled = false;
-  render(data);
-});
 
 $('app').addEventListener('click', async () => {
   const { data } = await api('app-link', { method: 'POST' });
