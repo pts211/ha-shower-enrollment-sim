@@ -2,8 +2,9 @@
 
 Options `serial`, `api_host` and `cluster` name one bench controller in place of the
 simulated one. A controller sends its firmware keys when it registers. They are
-kept in the app's private store so a firmware package can be made for that
-controller, and are never logged or shown. Only a short fingerprint of each is
+kept per serial in the app's private key archive (`keystore.py`), which removing a
+shower does not touch, so a firmware package can be made for that controller. They
+are never logged or shown. Only a short fingerprint of each is
 printed so the owner can compare them with keys captured earlier.
 
 Runs when the app option `mode` is `service`. Only the configured peer
@@ -33,9 +34,10 @@ import uuid
 from aiohttp import web
 
 try:
-    from . import entities, setup_flow, updates
+    from . import entities, keystore, setup_flow, updates
 except ImportError:
     import entities
+    import keystore
     import setup_flow
     import updates
 
@@ -103,8 +105,10 @@ class Registrar:
                                   or set(invitation_sha256) - set('0123456789abcdef')):
             raise ValueError('invitation_sha256 must be 64 lowercase hex characters')
         self.store, self.peer, self.invitation = Path(store), peer, invitation_sha256 or None
-        self.state = {'invitation': None, 'token': None, 'channel': None, 'keys': None,
+        self.state = {'invitation': None, 'token': None, 'channel': None,
                       'registrations': 0, 'returns': 0, 'auth_checks': 0}
+        # Firmware keys live apart from the registration and outlast it.
+        self.archive = keystore.Archive(Path(store).with_name('keys.json'))
         self.allow_updates = bool(allow_updates)
         self.updater = updates.Updater(config, serial)
         if self.store.is_file():
@@ -114,6 +118,10 @@ class Registrar:
             if saved.get('serial', SERIAL) == self.serial and (
                     self.invitation is None or saved.get('invitation') == self.invitation):
                 self.state.update({k: saved[k] for k in self.state if k in saved})
+            if saved.get('keys'):  # 0.8.0 kept them with the registration
+                self.archive.put(saved.get('serial', SERIAL), saved['keys'])
+                if saved.get('serial', SERIAL) == self.serial:
+                    self.save()  # rewrite without them
                 self.invitation = self.invitation or self.state['invitation']
         self.rejected = 0
         self.live = dict(connected=False, subscribed=False, sessions=0, reports=0,
@@ -130,7 +138,7 @@ class Registrar:
         self.flow = setup_flow.SetupFlow(self, serial, 'https://' + api_host, digest)
 
     def save(self):
-        # Holds the controller's firmware keys. Owner-only where the platform allows.
+        # Credential hashes only. Owner-only where the platform allows.
         self.store.touch(mode=0o600)
         try:
             self.store.chmod(0o600)
@@ -144,9 +152,9 @@ class Registrar:
             self.invitation = invitation_sha256
 
     def remove(self):
-        """Forget the registered shower. It must go through setup again."""
+        """Forget the registered shower. It must go through setup again. Its keys are kept."""
         self.invitation = None
-        self.state.update(invitation=None, token=None, channel=None, keys=None,
+        self.state.update(invitation=None, token=None, channel=None,
                           registrations=0, returns=0, auth_checks=0)
         self.updater.reset()
         self.save()
@@ -160,7 +168,7 @@ class Registrar:
                 'registrations': self.state['registrations'],
                 'returns': self.state['returns'], 'auth_checks': self.state['auth_checks'],
                 'rejected': self.rejected, **self.live, 'entities': self.publisher.sent,
-                'setup': self.flow.stage, 'keys_held': self.state['keys'] is not None,
+                'setup': self.flow.stage, 'keys_held': self.archive.get(self.serial) is not None,
                 'allow_updates': self.allow_updates, 'update': self.updater.view()}
 
     async def start_update(self, image_id):
@@ -172,7 +180,7 @@ class Registrar:
             raise updates.UpdateError('The shower is not connected.')
         if shown.get('mode') != 'off' or any(shown.get(f'outlet_{i}') != 'OFF' for i in range(1, 5)):
             raise updates.UpdateError('The shower must be off with every outlet closed.')
-        version = self.updater.prepare(image_id, self.state['keys'], live['firmware'], live['sessions'])
+        version = self.updater.prepare(image_id, self.archive.get(self.serial), live['firmware'], live['sessions'])
         rpc = {'jsonrpc': '2.0', 'method': 'upgrade', 'id': secrets.randbelow(9000) + 1000,
                'params': {'type': 'cfw', 'version': version, 'url': 'https://' + self.api_host}}
         try:
@@ -225,9 +233,13 @@ class Registrar:
                     and form.get('shower[current_firmware_version]') == '3.3.0'):
                 self.refuse('registration fields')
             ticket = secrets.token_hex(32)
-            self.state.update(invitation=self.invitation, token=digest(ticket), registrations=1, keys=held)
+            self.state.update(invitation=self.invitation, token=digest(ticket), registrations=1)
             self.save()
-            print('Registered', self.label, 'with firmware keys' if held else 'without firmware keys', flush=True)
+            kept = self.archive.put(self.serial, held, form.get('shower[current_firmware_version]')) if held else None
+            print('Registered', self.label, {None: 'without firmware keys', 'new': 'and archived its firmware keys',
+                                             'same': 'with the firmware keys already archived',
+                                             'changed': 'with DIFFERENT firmware keys. Both sets are kept'}[kept],
+                  flush=True)
             if not self.simulated:
                 # Fingerprints only: sha256(name + value), first twelve hex characters.
                 for name, value in keys:
@@ -436,7 +448,7 @@ def page_app(registrar, allowed):
         return web.Response(text=html, content_type='text/html')
 
     def view():
-        shown = dict(flow.view(), update=registrar.updater.view(), images=[])
+        shown = dict(flow.view(), update=registrar.updater.view(), images=[], keys=registrar.archive.listing())
         if registrar.allow_updates and shown['stage'] in ('registered', 'connected'):
             shown['images'] = registrar.updater.available()
         return shown
@@ -468,7 +480,7 @@ def page_app(registrar, allowed):
         except (ValueError, KeyError, TypeError):
             raise web.HTTPBadRequest() from None
         print('Setup started from the page', flush=True)
-        return web.json_response(flow.view())
+        return web.json_response(view())
 
     async def app_link(request):
         try:
@@ -476,20 +488,45 @@ def page_app(registrar, allowed):
         except setup_flow.phone.SetupError as error:
             return web.json_response({'stage': 'failed', 'message': str(error)})
         print('Issued a setup link for the phone app', flush=True)
-        return web.json_response(dict(flow.view(), link=link))
+        return web.json_response(dict(view(), link=link))
 
     async def remove(request):
         registrar.remove()
         flow.reset()
-        return web.json_response(flow.view())
+        return web.json_response(view())
 
-    app = web.Application(client_max_size=2048, middlewares=[only_ingress])
+    async def keys_export(request):
+        """The key archive, encrypted with the passphrase typed on the page."""
+        try:
+            document = keystore.export(registrar.archive, (await request.json())['passphrase'])
+        except keystore.KeyError_ as error:
+            return web.json_response({'message': str(error)}, status=400)
+        except (ValueError, KeyError, TypeError):
+            raise web.HTTPBadRequest() from None
+        print('Key backup downloaded from the page', flush=True)
+        return web.Response(body=document, content_type='application/json')
+
+    async def keys_import(request):
+        try:
+            form = await request.json()
+            merged = keystore.restore(registrar.archive, str(form['backup']), str(form['passphrase']))
+        except keystore.KeyError_ as error:
+            return web.json_response({'message': str(error)}, status=400)
+        except (ValueError, KeyError, TypeError):
+            raise web.HTTPBadRequest() from None
+        print('Key backup restored from the page:',
+              ', '.join(f'{serial} {result}' for serial, result in sorted(merged.items())), flush=True)
+        return web.json_response({'restored': merged, 'view': view()})
+
+    app = web.Application(client_max_size=262144, middlewares=[only_ingress])
     app.router.add_get('/', index)
     app.router.add_get('/state', state)
     app.router.add_post('/start', start)
     app.router.add_post('/remove', remove)
     app.router.add_post('/app-link', app_link)
     app.router.add_post('/update', update)
+    app.router.add_post('/keys/export', keys_export)
+    app.router.add_post('/keys/import', keys_import)
     return app
 
 

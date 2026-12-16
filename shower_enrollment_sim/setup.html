@@ -105,6 +105,23 @@
     </div>
     <button id="remove" class="quiet" hidden>Remove this shower</button>
   </section>
+
+  <section id="keys-view">
+    <div class="card">
+      <b>Firmware keys</b>
+      <p class="note" style="margin:.25rem 0 .5rem">Each controller has its own firmware keys. Without them it
+        cannot be updated. They are kept here even if you remove the shower. Keep a backup somewhere other
+        than this Home Assistant.</p>
+      <dl id="key-list"></dl>
+      <p id="key-message" class="note" role="status" style="margin:.5rem 0"></p>
+      <label for="key-pass">Passphrase for the backup file</label>
+      <input id="key-pass" type="password" minlength="10" autocomplete="off">
+      <button id="key-export" type="button">Download key backup</button>
+      <label for="key-file">Restore from a backup file</label>
+      <input id="key-file" type="file" accept="application/json,.json">
+      <button id="key-import" type="button" class="quiet">Restore keys</button>
+    </div>
+  </section>
 </main>
 <script>
 const order = ['session', 'send', 'sent', 'registered', 'connected'];
@@ -127,6 +144,7 @@ function render(view) {
   $('app-open').hidden = !(view.stage === 'sent' && $('app-open').getAttribute('href'));
   $('app-copy').hidden = $('app-open').hidden;
   renderUpdate(view);
+  renderKeys(view);
   const e = view.entities || {};
   const facts = [['Firmware', view.firmware], ['Mode', e.mode],
                  ['Water', e.current == null ? null : e.current + ' °F'],
@@ -165,6 +183,50 @@ $('update-go').addEventListener('click', async () => {
   $('update-serial').value = '';
   $('update-go').disabled = false;
   render(data);
+});
+
+function renderKeys(view) {
+  const keys = view.keys || [];
+  $('key-export').disabled = !keys.length;
+  $('key-list').replaceChildren(...keys.flatMap(entry => {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = 'Serial ' + entry.serial;
+    dd.textContent = 'Fingerprints ' + Object.values(entry.fingerprints).join(' ')
+      + (entry.saved ? ', saved ' + entry.saved : '');
+    return [dt, dd];
+  }));
+  if (!keys.length && !$('key-message').textContent)
+    $('key-message').textContent = 'No keys are held yet. They arrive when a shower is set up.';
+}
+
+$('key-export').addEventListener('click', async () => {
+  const response = await fetch('keys/export', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                body: JSON.stringify({ passphrase: $('key-pass').value }) });
+  if (!response.ok) {
+    $('key-message').textContent = (await response.json()).message;
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(await response.blob());
+  link.download = 'shower-keys-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+  link.click();
+  URL.revokeObjectURL(link.href);
+  $('key-pass').value = '';
+  $('key-message').textContent = 'Backup downloaded. It cannot be opened without the passphrase, so keep both.';
+});
+
+$('key-import').addEventListener('click', async () => {
+  const file = $('key-file').files[0];
+  if (!file) { $('key-message').textContent = 'Choose a backup file first.'; return; }
+  const body = JSON.stringify({ backup: await file.text(), passphrase: $('key-pass').value });
+  const response = await fetch('keys/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+  const data = await response.json();
+  if (!response.ok) { $('key-message').textContent = data.message; return; }
+  $('key-pass').value = '';
+  $('key-file').value = '';
+  $('key-message').textContent = 'Restored: ' + Object.entries(data.restored)
+    .map(([serial, result]) => serial + ' (' + { new: 'added', same: 'already held', changed: 'replaced, earlier keys kept' }[result] + ')').join(', ');
+  render(data.view);
 });
 
 async function refresh() {

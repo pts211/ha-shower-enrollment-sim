@@ -117,8 +117,8 @@ class Updater:
         if running not in image['runs_on']:
             raise UpdateError(f"That image is only for firmware {', '.join(image['runs_on'])}.")
         if keys is None:
-            raise UpdateError('This shower was set up before the service kept its firmware keys. '
-                              'Remove it and set it up again.')
+            raise UpdateError("This shower's firmware keys are not in the key archive. Restore them from a "
+                              'key backup, or remove the shower and set it up again.')
         path = self.config / image['file']
         if not path.is_file():
             raise UpdateError('The image file is not in the configuration folder.')
