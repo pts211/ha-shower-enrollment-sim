@@ -1,7 +1,7 @@
 name: Shower enrollment simulator
 slug: shower_enrollment_sim
-version: "0.3.0"
-description: Stock phone setup and local registration for a disposable virtual shower
+version: "0.4.0"
+description: Stock phone setup, local registration and a live session for a disposable virtual shower
 arch: [amd64]
 startup: once
 boot: manual_only
@@ -11,8 +11,10 @@ map:
 # Published only for mode "service". The self-test never listens on the LAN.
 ports:
   8443/tcp: null
+  8444/tcp: null
 ports_description:
   8443/tcp: Registration listener for the simulated shower (service mode only)
+  8444/tcp: Realtime channel for the simulated shower (service mode only)
 options:
   mode: selftest
   peer: ""
