@@ -1,17 +1,20 @@
 """LAN registration and session service for one shower, simulated by default.
 
 Options `serial`, `api_host` and `cluster` name one bench controller in place of the
-simulated one. A real controller sends its firmware keys when it registers. They
-are neither stored nor logged. Only a short fingerprint of each is printed so
-the owner can compare them with keys captured earlier.
+simulated one. A controller sends its firmware keys when it registers. They are
+kept in the app's private store so a firmware package can be made for that
+controller, and are never logged or shown. Only a short fingerprint of each is
+printed so the owner can compare them with keys captured earlier.
 
 Runs when the app option `mode` is `service`. Only the configured peer
 address may connect, only the synthetic serial may register, and only
 with the invitation whose SHA-256 the owner entered in the app options.
 After registration the shower gets a private realtime channel on a
-second port. The only command this service ever sends is `ping`.
-There is no water, settings, reboot or firmware command and no relay
-to Moen. Credentials are stored as hashes. Nothing secret is logged.
+second port. The service sends `ping`, and `upgrade` only when the
+option `allow_updates` is on, the owner confirms on the setup page, the
+shower is idle and the image is on the allowed list in `updates.py`.
+There is no water, settings or reboot command and no relay to Moen.
+Credentials are stored as hashes. Nothing secret is logged.
 """
 import asyncio
 import base64
@@ -30,10 +33,11 @@ import uuid
 from aiohttp import web
 
 try:
-    from . import entities, setup_flow
+    from . import entities, setup_flow, updates
 except ImportError:
     import entities
     import setup_flow
+    import updates
 
 DOMAIN = 'shower-sim.invalid'
 SERIAL = '9990001'  # synthetic. Never a bench or production controller.
@@ -86,7 +90,7 @@ async def ws_read(reader, limit=16384):
 
 class Registrar:
     def __init__(self, store, peer, invitation_sha256, publisher=None, *,
-                 serial=SERIAL, api_host=DOMAIN, cluster=CLUSTER):
+                 serial=SERIAL, api_host=DOMAIN, cluster=CLUSTER, config=None, allow_updates=False):
         ipaddress.ip_address(peer)
         if not re.fullmatch(r'[0-9]{6,10}', serial) or not re.fullmatch(r'[a-z0-9]{2,12}', cluster) \
                 or not re.fullmatch(r'[a-z0-9.-]{4,56}', api_host):
@@ -99,8 +103,10 @@ class Registrar:
                                   or set(invitation_sha256) - set('0123456789abcdef')):
             raise ValueError('invitation_sha256 must be 64 lowercase hex characters')
         self.store, self.peer, self.invitation = Path(store), peer, invitation_sha256 or None
-        self.state = {'invitation': None, 'token': None, 'channel': None,
+        self.state = {'invitation': None, 'token': None, 'channel': None, 'keys': None,
                       'registrations': 0, 'returns': 0, 'auth_checks': 0}
+        self.allow_updates = bool(allow_updates)
+        self.updater = updates.Updater(config, serial)
         if self.store.is_file():
             saved = json.loads(self.store.read_text())
             # A new invitation hash in the options starts a new test profile.
@@ -119,9 +125,17 @@ class Registrar:
         self._writer = None
         self._owner = None        # the session that owns the live state
         self._challenger = False  # one more connection may wait to replace a dead session
+        self._send = None         # sends one event to the live session
+        self._channel = None
         self.flow = setup_flow.SetupFlow(self, serial, 'https://' + api_host, digest)
 
     def save(self):
+        # Holds the controller's firmware keys. Owner-only where the platform allows.
+        self.store.touch(mode=0o600)
+        try:
+            self.store.chmod(0o600)
+        except OSError:
+            pass
         self.store.write_text(json.dumps(dict(self.state, serial=self.serial)))
 
     def invite(self, invitation_sha256):
@@ -132,8 +146,9 @@ class Registrar:
     def remove(self):
         """Forget the registered shower. It must go through setup again."""
         self.invitation = None
-        self.state.update(invitation=None, token=None, channel=None,
+        self.state.update(invitation=None, token=None, channel=None, keys=None,
                           registrations=0, returns=0, auth_checks=0)
+        self.updater.reset()
         self.save()
         if self._writer:
             self._writer.close()
@@ -145,7 +160,27 @@ class Registrar:
                 'registrations': self.state['registrations'],
                 'returns': self.state['returns'], 'auth_checks': self.state['auth_checks'],
                 'rejected': self.rejected, **self.live, 'entities': self.publisher.sent,
-                'setup': self.flow.stage}
+                'setup': self.flow.stage, 'keys_held': self.state['keys'] is not None,
+                'allow_updates': self.allow_updates, 'update': self.updater.view()}
+
+    async def start_update(self, image_id):
+        """Send the stock `upgrade` command for one allowed image. Raises UpdateError."""
+        live, shown = self.live, self.publisher.sent or {}
+        if not self.allow_updates:
+            raise updates.UpdateError('Firmware delivery is turned off in the app options.')
+        if self.state['token'] is None or not (live['subscribed'] and live['pong']) or self._send is None:
+            raise updates.UpdateError('The shower is not connected.')
+        if shown.get('mode') != 'off' or any(shown.get(f'outlet_{i}') != 'OFF' for i in range(1, 5)):
+            raise updates.UpdateError('The shower must be off with every outlet closed.')
+        version = self.updater.prepare(image_id, self.state['keys'], live['firmware'], live['sessions'])
+        rpc = {'jsonrpc': '2.0', 'method': 'upgrade', 'id': secrets.randbelow(9000) + 1000,
+               'params': {'type': 'cfw', 'version': version, 'url': 'https://' + self.api_host}}
+        try:
+            await self._send(compact({'event': 'client-command', 'channel': self._channel, 'data': compact(rpc)}))
+        except (ConnectionError, RuntimeError):
+            self.updater.reset('failed', 'The command could not be sent.')
+            raise updates.UpdateError('The shower is not connected.') from None
+        print(self.label, 'was sent an upgrade command for', self.updater.image['label'], flush=True)
 
     def refuse(self, why):
         self.rejected += 1
@@ -179,18 +214,20 @@ class Registrar:
             invited = self.invitation is not None and secrets.compare_digest(
                 digest(form.get('shower[user_token]', '')), self.invitation)
             keys = [(name, value) for name, value in pairs if name.endswith('_key]')]
-            # The simulated shower has no signing identity and must not present one.
-            unsigned = not self.simulated or all(value in ('', '0' * 64) for _, value in keys)
             if self.state['token'] is not None:
                 self.refuse('already registered')
-            if not (invited and unsigned and len(pairs) == len(form)
+            try:
+                held = updates.read_keys(form)
+            except updates.UpdateError:
+                self.refuse('registration fields')
+            if not (invited and len(pairs) == len(form)
                     and form.get('shower[serial_number]') == self.serial
                     and form.get('shower[current_firmware_version]') == '3.3.0'):
                 self.refuse('registration fields')
             ticket = secrets.token_hex(32)
-            self.state.update(invitation=self.invitation, token=digest(ticket), registrations=1)
+            self.state.update(invitation=self.invitation, token=digest(ticket), registrations=1, keys=held)
             self.save()
-            print('Registered', self.label, flush=True)
+            print('Registered', self.label, 'with firmware keys' if held else 'without firmware keys', flush=True)
             if not self.simulated:
                 # Fingerprints only: sha256(name + value), first twelve hex characters.
                 for name, value in keys:
@@ -216,6 +253,17 @@ class Registrar:
                 print(self.label, 'authorized a channel with its saved credential', flush=True)
                 return web.json_response({'auth': APP_KEY + ':' + secrets.token_hex(32)}, dumps=compact)
             return web.Response(status=200, text='', content_type='text/html')
+        if request.method == 'GET' and request.path.startswith('/v3/firmware_versions/'):
+            # The controller names its credential in the query. Never log the query.
+            token = self.state['token']
+            if token is None or not secrets.compare_digest(digest(request.query.get('shower_token', '')), token):
+                self.refuse('unknown shower credential')
+            package = self.updater.fetch(request.path)
+            if package is None:
+                print(self.label, 'asked for a firmware package that is not on offer', flush=True)
+                raise web.HTTPNotFound()
+            print(self.label, 'fetched its firmware package,', len(package), 'bytes', flush=True)
+            return web.Response(body=package, content_type='application/octet-stream')
         if request.method == 'GET' and request.path == '/v2/ping':
             return web.json_response({'timestamp': int(time.time())}, dumps=compact)
         raise web.HTTPNotFound()  # includes diagnostics uploads, which are not kept
@@ -252,17 +300,19 @@ class Registrar:
             def own():
                 nonlocal mine
                 mine, self._owner, self._writer = True, me, writer
+                self._send, self._channel = send, None
                 live.update(connected=True, subscribed=False, ping_sent=False, pong=False)
                 live['sessions'] += 1
 
-            if not challenger:
-                own()
             lock = asyncio.Lock()
 
             async def send(text):
                 async with lock:
                     writer.write(ws_frame(text))
                     await writer.drain()
+
+            if not challenger:
+                own()
 
             socket_id = f'{secrets.randbelow(900000) + 100000}.{secrets.randbelow(9000000) + 1000000}'
             await send(compact({'event': 'pusher:connection_established',
@@ -314,6 +364,7 @@ class Registrar:
                     await send(compact({'event': 'pusher_internal:subscription_succeeded',
                                         'data': '{}', 'channel': channel}))
                     live['subscribed'] = True
+                    self._channel = channel
                     self.publisher.update(True)
                     print(self.label, 'subscribed to its channel', flush=True)
                 elif subscribed is not None and isinstance(name, str) and name.startswith('client-'):
@@ -333,6 +384,12 @@ class Registrar:
                         version = data.get('current_firmware_version')
                         live['firmware'] = version if isinstance(version, str) and len(version) < 16 else None
                         self.publisher.update(True, data)
+                        self.updater.reported(live['firmware'], live['sessions'])
+                    if name == 'client-debug' and isinstance(data.get('data'), dict):
+                        before = self.updater.stage
+                        self.updater.narrated(data['data'].get('message'))
+                        if self.updater.stage != before:
+                            print(self.label, 'reported its install as', self.updater.stage, flush=True)
                     if name == 'client-command-resp' and self._ping is not None \
                             and data.get('id') == self._ping and 'error' not in data:
                         live['pong'] = True
@@ -352,7 +409,7 @@ class Registrar:
                 self._challenger = False
             if mine and self._owner is me:
                 live.update(connected=False, subscribed=False)
-                self._writer = self._owner = None
+                self._writer = self._owner = self._send = self._channel = None
                 self.publisher.update(False)
                 print('Realtime session closed', flush=True)
             writer.close()
@@ -363,7 +420,8 @@ def page_app(registrar, allowed):
     html = Path(__file__).with_name('setup.html').read_text(encoding='utf-8')
     if not registrar.simulated:
         html = html.replace('Simulated shower only. Nothing on this page reaches a real controller or valve.',
-                            f'Bench controller {registrar.serial}. This service can only send it a ping.')
+                            f'Bench controller {registrar.serial}. This service can send it a ping and, '
+                            'when you confirm below, a firmware package from the allowed list.')
     flow = registrar.flow
 
     @web.middleware
@@ -377,8 +435,29 @@ def page_app(registrar, allowed):
     async def index(request):
         return web.Response(text=html, content_type='text/html')
 
+    def view():
+        shown = dict(flow.view(), update=registrar.updater.view(), images=[])
+        if registrar.allow_updates and shown['stage'] in ('registered', 'connected'):
+            shown['images'] = registrar.updater.available()
+        return shown
+
     async def state(request):
-        return web.json_response(flow.view())
+        return web.json_response(view())
+
+    async def update(request):
+        """Owner confirmation: the image id and this shower's serial, typed on the page."""
+        try:
+            form = await request.json()
+            image, typed = str(form['image']), str(form['serial'])
+        except (ValueError, KeyError, TypeError):
+            raise web.HTTPBadRequest() from None
+        try:
+            if typed.strip() != registrar.serial:
+                raise updates.UpdateError('The serial number typed does not match this shower.')
+            await registrar.start_update(image)
+        except updates.UpdateError as error:
+            return web.json_response(dict(view(), update={'stage': 'refused', 'message': str(error), 'image': None}))
+        return web.json_response(view())
 
     async def start(request):
         try:
@@ -410,11 +489,12 @@ def page_app(registrar, allowed):
     app.router.add_post('/start', start)
     app.router.add_post('/remove', remove)
     app.router.add_post('/app-link', app_link)
+    app.router.add_post('/update', update)
     return app
 
 
 async def serve(options, store, host='0.0.0.0', port=PORT, realtime_port=REALTIME_PORT,
-                page_host='0.0.0.0', page_from=(INGRESS_PROXY,)):
+                page_host='0.0.0.0', page_from=(INGRESS_PROXY,), config='/config'):
     try:  # test certificate and the cipher the stock client negotiates
         from .run import tls
     except ImportError:
@@ -428,7 +508,8 @@ async def serve(options, store, host='0.0.0.0', port=PORT, realtime_port=REALTIM
             print('No MQTT service from Supervisor. Entities are not published.', flush=True)
     registrar = Registrar(store, options['peer'], options.get('invitation_sha256') or '', publisher,
                           serial=options.get('serial') or SERIAL, api_host=options.get('api_host') or DOMAIN,
-                          cluster=options.get('cluster') or CLUSTER)
+                          cluster=options.get('cluster') or CLUSTER, config=config,
+                          allow_updates=options.get('allow_updates'))
     app = web.Application(client_max_size=4096)
     app.router.add_route('*', '/{path:.*}', registrar.handle)
     runner = web.AppRunner(app, access_log=None)
@@ -442,7 +523,8 @@ async def serve(options, store, host='0.0.0.0', port=PORT, realtime_port=REALTIM
     await web.TCPSite(pages, page_host, PAGE_PORT).start()
     print(f'Service for {registrar.label}: host {registrar.api_host}, registration on port {port}, '
           f'realtime on port {realtime_port}. Peer {registrar.peer}. '
-          f'Registered: {registrar.status()["registered"]}.', flush=True)
+          f'Registered: {registrar.status()["registered"]}. '
+          f'Firmware delivery {"on" if registrar.allow_updates else "off"}.', flush=True)
     try:
         await asyncio.Event().wait()
     finally:

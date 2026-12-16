@@ -1,6 +1,6 @@
 name: Shower enrollment simulator
 slug: shower_enrollment_sim
-version: "0.7.2"
+version: "0.8.0"
 description: Stock phone setup, local registration and a live session for a disposable virtual shower
 arch: [amd64]
 startup: once
@@ -27,6 +27,7 @@ options:
   peer: ""
   invitation_sha256: ""
   publish_entities: false
+  allow_updates: false
 schema:
   mode: list(selftest|service)
   peer: str?
@@ -35,3 +36,4 @@ schema:
   serial: str?
   api_host: str?
   cluster: str?
+  allow_updates: bool?

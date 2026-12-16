@@ -97,14 +97,19 @@ class Receiver:
 
 class FixtureNIC(net.Network):
     """Stock settings persistence in a synthetic CPU. No private manufacturing fields."""
-    def __init__(self, m, port, invitation=None, *, client=False):
+    def __init__(self, m, port, invitation=None, *, client=False, signer=None):
         self.pending = None
         self.states = []
         self.lookups = 0
         # Supply inert, fixed-width placeholders so the table loader reaches
-        # the synthetic serial. There is no signing identity in this fixture.
+        # the synthetic serial. There is no signing identity in this fixture
+        # unless a test passes a disposable one as `signer` (32 bytes).
         factory = dict.fromkeys(('fwupg_verify_key', 'fwupg_decrypt_key',
                                  'fwupg_signing_key'), bytes(32))
+        if signer is not None:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            public = Ed25519PrivateKey.from_private_bytes(signer).public_key().public_bytes_raw()
+            factory = {'fwupg_signing_key': signer, 'fwupg_verify_key': public, 'fwupg_decrypt_key': public}
         factory['serial_num'] = net.SERIAL.encode()
         super().__init__(m, {1: port}, factory)
         wlan.install(m, station=True)
@@ -325,7 +330,8 @@ if __name__ == '__main__':
     if options.get('mode') == 'service':
         # LAN listener for one named test peer. Off unless the owner selects it.
         import service
-        asyncio.run(service.serve(options, options_file.with_name('registration.json')))
+        asyncio.run(service.serve(options, options_file.with_name('registration.json'),
+                                  config=os.environ.get('SHOWER_CONFIG', '/config')))
     else:
         # SHOWER_SETUP=decoded runs the earlier comparison that bypasses the phone exchange.
         asyncio.run(run(Path(os.environ.get('SHOWER_CONFIG', '/config')),

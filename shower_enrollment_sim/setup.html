@@ -14,7 +14,7 @@
   ol { padding-left: 1.2rem; margin: 0 0 1.25rem; }
   li { margin: .3rem 0; }
   label { display: block; font-weight: 600; margin: 1rem 0 .3rem; }
-  input { width: 100%; font: inherit; padding: .7rem .75rem; border: 1px solid var(--line);
+  input, select { width: 100%; font: inherit; padding: .7rem .75rem; border: 1px solid var(--line);
           border-radius: .5rem; background: transparent; color: inherit; }
   #pin { font: 600 1.8rem/1 ui-monospace, monospace; letter-spacing: .5em; text-align: center;
          text-transform: uppercase; }
@@ -89,6 +89,20 @@
     <div id="facts" class="card" hidden>
       <dl id="fact-list"></dl>
     </div>
+    <div id="update-card" class="card" hidden>
+      <b>Controller firmware</b>
+      <p id="update-status" class="note" style="margin:.25rem 0 .5rem"></p>
+      <div id="update-form" hidden>
+        <p class="note" style="margin:.25rem 0 .5rem">This sends a firmware package to the controller. It restarts
+          during the install. Keep the shower off and powered until it comes back. To confirm, type this
+          shower's serial number.</p>
+        <label for="update-image">Image</label>
+        <select id="update-image"></select>
+        <label for="update-serial">Serial number</label>
+        <input id="update-serial" inputmode="numeric" maxlength="10" autocomplete="off">
+        <button id="update-go" type="button">Send firmware</button>
+      </div>
+    </div>
     <button id="remove" class="quiet" hidden>Remove this shower</button>
   </section>
 </main>
@@ -112,6 +126,7 @@ function render(view) {
   $('remove').hidden = !settled;
   $('app-open').hidden = !(view.stage === 'sent' && $('app-open').getAttribute('href'));
   $('app-copy').hidden = $('app-open').hidden;
+  renderUpdate(view);
   const e = view.entities || {};
   const facts = [['Firmware', view.firmware], ['Mode', e.mode],
                  ['Water', e.current == null ? null : e.current + ' °F'],
@@ -125,6 +140,32 @@ function render(view) {
     return [dt, dd];
   }));
 }
+
+const updateText = {
+  offered: 'Waiting for the controller to fetch the package.',
+  downloaded: 'The controller fetched the package and is checking it.',
+  succeeded: 'The controller accepted the package and is restarting.',
+};
+
+function renderUpdate(view) {
+  const update = view.update || { stage: 'idle' }, images = view.images || [];
+  const busy = update.stage in updateText;
+  $('update-card').hidden = !(images.length || update.stage !== 'idle');
+  $('update-status').textContent = updateText[update.stage] || update.message || 'No update in progress.';
+  $('update-form').hidden = busy || !images.length || view.stage !== 'connected';
+  const select = $('update-image');
+  if (select.options.length !== images.length)
+    select.replaceChildren(...images.map(image => new Option(image.label, image.id)));
+}
+
+$('update-go').addEventListener('click', async () => {
+  $('update-go').disabled = true;
+  const body = JSON.stringify({ image: $('update-image').value, serial: $('update-serial').value });
+  const { data } = await api('update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+  $('update-serial').value = '';
+  $('update-go').disabled = false;
+  render(data);
+});
 
 async function refresh() {
   try { render((await api('state')).data); } catch (error) { /* keep the last view while offline */ }
