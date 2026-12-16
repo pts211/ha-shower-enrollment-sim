@@ -22,13 +22,20 @@ class SetupError(Exception):
     pass
 
 
-def auth_hash(pin, serial):
+def pad_pin(pin, length=None):
+    """The controller's secret: the shown characters followed by ASCII zeros to sixteen.
+
+    Stock 3.3.0 shows four characters and 1.0.6 shows six.
+    """
+    pin = pin.strip().upper()
+    if len(pin) not in ((length,) if length else (4, 6)) or any(c not in ALPHABET for c in pin):
+        raise SetupError('Enter the PIN exactly as the controller shows it')
+    return pin.ljust(16, '0')
+
+
+def auth_hash(pin, serial, length=4):
     """Header value for every setup request. `serial` is the mDNS `sn` field."""
-    pin = pin.upper()
-    if len(pin) != 4 or any(c not in ALPHABET for c in pin):
-        raise SetupError('The PIN is the four characters shown on the controller')
-    # The firmware stores the PIN followed by ASCII zeros and hashes 16 characters.
-    secret = pin + '0' * 12
+    secret = pad_pin(pin, length)
     return sha256(f'{secret}:{serial}:{secret}'.encode()).hexdigest()
 
 
@@ -59,6 +66,29 @@ def registration(public_pem, *, ssid, password, user_token, shower_name, api_ser
     if api_server is not None:
         doc['api_server'] = api_server
     return json.dumps(doc).encode()
+
+
+def legacy_registration(*, ssid, password, user_token, shower_name, api_server=None):
+    """Setup body for stock 1.0.6, which reads plain JSON strings."""
+    doc = dict(user_token=user_token, shower_name=shower_name, ssid=ssid, password=password)
+    if api_server is not None:
+        doc['api_server'] = api_server
+    for name, value in doc.items():
+        if not value or len(value.encode()) > min(LIMITS[name], 63 if name == 'api_server' else 64):
+            raise SetupError('Unsupported ' + name)
+    return json.dumps(doc, separators=(',', ':')).encode()
+
+
+def legacy_crypt(pin, timestamp, body):
+    """1.0.6 body under AES-128-CTR when a Timestamp header is sent. Its own inverse.
+
+    Key: the padded PIN. Counter block: the first sixteen hex characters of
+    SHA-256 of the header value, as ASCII. Read from the code, never run on hardware.
+    """
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    iv = sha256(timestamp.encode()).hexdigest()[:16].encode()
+    worker = Cipher(algorithms.AES(pad_pin(pin, 6).encode()), modes.CTR(iv)).encryptor()
+    return worker.update(body) + worker.finalize()
 
 
 def request(method, path, digest=None, body=None, host='192.168.10.1'):

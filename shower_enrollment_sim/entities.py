@@ -41,8 +41,11 @@ def project(report, previous):
 def discovery(serial):
     """Config topics and payloads for one device with read-only entities."""
     base = f'{PREFIX}/{serial}'
-    device = {'identifiers': [f'{PREFIX}_{serial}'], 'name': f'Simulated shower {serial}',
-              'manufacturer': 'Shower simulator', 'model': 'TS3304TB (emulated stock 3.3.0)'}
+    simulated = serial == '9990001'
+    device = {'identifiers': [f'{PREFIX}_{serial}'],
+              'name': ('Simulated shower ' if simulated else 'Shower ') + serial,
+              'manufacturer': 'Shower simulator' if simulated else 'Local shower service',
+              'model': 'TS3304TB (emulated stock 3.3.0)' if simulated else 'TS3304TB'}
     common = {'state_topic': base + '/state', 'device': device,
               'availability_topic': base + '/availability'}
 

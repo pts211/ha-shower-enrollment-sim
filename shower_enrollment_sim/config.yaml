@@ -1,10 +1,14 @@
 name: Shower enrollment simulator
 slug: shower_enrollment_sim
-version: "0.5.0"
+version: "0.7.0"
 description: Stock phone setup, local registration and a live session for a disposable virtual shower
 arch: [amd64]
 startup: once
 boot: manual_only
+# The setup page, shown inside Home Assistant to signed-in users only.
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:shower-head
 # Broker settings for the optional read-only entities. No Core API access.
 services:
   - mqtt:want
@@ -28,3 +32,6 @@ schema:
   peer: str?
   invitation_sha256: str?
   publish_entities: bool?
+  serial: str?
+  api_host: str?
+  cluster: str?

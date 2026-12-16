@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shower setup</title>
+<style>
+  :root { color-scheme: light dark; --accent: #1f6feb; --line: color-mix(in srgb, currentColor 22%, transparent); }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 system-ui, sans-serif; }
+  main { max-width: 30rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+  h1 { font-size: 1.4rem; margin: .25rem 0 .25rem; text-wrap: balance; }
+  .note { font-size: .85rem; opacity: .75; margin: 0 0 1.25rem; }
+  ol { padding-left: 1.2rem; margin: 0 0 1.25rem; }
+  li { margin: .3rem 0; }
+  label { display: block; font-weight: 600; margin: 1rem 0 .3rem; }
+  input { width: 100%; font: inherit; padding: .7rem .75rem; border: 1px solid var(--line);
+          border-radius: .5rem; background: transparent; color: inherit; }
+  #pin { font: 600 1.8rem/1 ui-monospace, monospace; letter-spacing: .5em; text-align: center;
+         text-transform: uppercase; }
+  button { width: 100%; margin-top: 1.5rem; padding: .85rem; font: inherit; font-weight: 600;
+           border: 0; border-radius: .5rem; background: var(--accent); color: #fff; }
+  #app-open { display: block; margin-top: 1rem; padding: .85rem; text-align: center; font-weight: 600;
+              border-radius: .5rem; background: #1a7f37; color: #fff; text-decoration: none; }
+  button.quiet { background: transparent; color: inherit; border: 1px solid var(--line); margin-top: .75rem; }
+  button:disabled { opacity: .5; }
+  .card { border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; margin: 1rem 0; }
+  .error { border-color: #d1242f; }
+  .steps { list-style: none; padding: 0; margin: 0; }
+  .steps li { padding-left: 1.6rem; position: relative; opacity: .5; }
+  .steps li::before { content: "○"; position: absolute; left: 0; }
+  .steps li.now { opacity: 1; font-weight: 600; }
+  .steps li.now::before { content: "◔"; }
+  .steps li.done { opacity: 1; }
+  .steps li.done::before { content: "●"; color: #1a7f37; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem 1rem; margin: .5rem 0 0; }
+  dt { opacity: .7; } dd { margin: 0; font-variant-numeric: tabular-nums; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Set up a shower</h1>
+  <p class="note">Simulated shower only. Nothing on this page reaches a real controller or valve.</p>
+
+  <section id="form-view" hidden>
+    <div class="card">
+      <b>On an Android phone</b>
+      <p class="note" style="margin:.25rem 0 0">The setup app talks to the controller directly. Your PIN and Wi-Fi password stay on the phone.</p>
+      <button id="app" type="button">Set up with the Android app</button>
+    </div>
+    <p class="note" style="margin-top:1.25rem">Or enter the details here, when a relay near the controller is available.</p>
+    <ol>
+      <li>On the controller, hold <b>Temperature Up</b> until it shows a four-character PIN.</li>
+      <li>Enter that PIN and the Wi-Fi network the shower should join.</li>
+    </ol>
+    <div id="error" class="card error" role="alert" hidden></div>
+    <form id="form" autocomplete="off">
+      <label for="pin">PIN on the controller</label>
+      <input id="pin" name="pin" maxlength="4" minlength="4" required inputmode="text"
+             autocapitalize="characters" spellcheck="false" pattern="[2-9A-HJ-NP-Za-hj-np-z]{4}"
+             title="Four characters. The PIN never uses 0, 1, I or O.">
+      <label for="ssid">Wi-Fi name</label>
+      <input id="ssid" name="ssid" maxlength="32" required autocapitalize="none" spellcheck="false">
+      <label for="password">Wi-Fi password</label>
+      <input id="password" name="password" type="password" maxlength="64" required autocomplete="off">
+      <label for="name">Shower name</label>
+      <input id="name" name="name" maxlength="30" value="Shower">
+      <button id="go">Set up shower</button>
+    </form>
+  </section>
+
+  <section id="progress-view" hidden>
+    <a id="app-open" hidden>Open the setup app</a>
+    <div id="app-copy" class="card" hidden>
+      <b>If the app did not open</b>
+      <p class="note" style="margin:.25rem 0 .5rem">Copy this link and paste it into the Shower setup app. It works once.</p>
+      <input id="app-link" readonly onclick="this.select()">
+    </div>
+    <div class="card">
+      <ul class="steps">
+        <li data-step="session">Checking the PIN with the controller</li>
+        <li data-step="send">Sending the Wi-Fi details, encrypted</li>
+        <li data-step="sent">Waiting for the shower to join and register</li>
+        <li data-step="registered">Registered with Home Assistant</li>
+        <li data-step="connected">Connected</li>
+      </ul>
+    </div>
+    <div id="facts" class="card" hidden>
+      <dl id="fact-list"></dl>
+    </div>
+    <button id="remove" class="quiet" hidden>Remove this shower</button>
+  </section>
+</main>
+<script>
+const order = ['session', 'send', 'sent', 'registered', 'connected'];
+const $ = id => document.getElementById(id);
+const api = (path, options) => fetch(path, options).then(async r => ({ ok: r.ok, data: await r.json() }));
+
+function render(view) {
+  const running = order.includes(view.stage);
+  $('form-view').hidden = running;
+  $('progress-view').hidden = !running;
+  $('error').hidden = !view.message;
+  $('error').textContent = view.message || '';
+  const at = order.indexOf(view.stage);
+  document.querySelectorAll('.steps li').forEach(li => {
+    const i = order.indexOf(li.dataset.step);
+    li.className = i < at || view.stage === 'connected' ? 'done' : i === at ? 'now' : '';
+  });
+  const settled = view.stage === 'registered' || view.stage === 'connected';
+  $('remove').hidden = !settled;
+  $('app-open').hidden = !(view.stage === 'sent' && $('app-open').getAttribute('href'));
+  $('app-copy').hidden = $('app-open').hidden;
+  const e = view.entities || {};
+  const facts = [['Firmware', view.firmware], ['Mode', e.mode],
+                 ['Water', e.current == null ? null : e.current + ' °F'],
+                 ['Target', e.target == null ? null : e.target + ' °F'],
+                 ['Outlets on', e.outlet_1 ? [1, 2, 3, 4].filter(i => e['outlet_' + i] === 'ON').join(', ') || 'none' : null]]
+    .filter(([, value]) => value != null);
+  $('facts').hidden = !facts.length;
+  $('fact-list').replaceChildren(...facts.flatMap(([name, value]) => {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = name; dd.textContent = value;
+    return [dt, dd];
+  }));
+}
+
+async function refresh() {
+  try { render((await api('state')).data); } catch (error) { /* keep the last view while offline */ }
+}
+
+$('form').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('go').disabled = true;
+  const body = JSON.stringify(Object.fromEntries(new FormData($('form'))));
+  const { data } = await api('start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+  $('password').value = '';
+  $('go').disabled = false;
+  render(data);
+});
+
+$('app').addEventListener('click', async () => {
+  const { data } = await api('app-link', { method: 'POST' });
+  if (data.link) {
+    $('app-open').href = data.link;
+    $('app-link').value = data.link;
+    location.href = data.link;  // hands over to the app when it is installed
+  }
+  render(data);
+});
+
+$('remove').addEventListener('click', async () => {
+  if (confirm('Remove this shower from Home Assistant? It will need setup again.'))
+    render((await api('remove', { method: 'POST' })).data);
+});
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
