@@ -65,6 +65,9 @@ def ws_frame(text):
     return bytes([0x81, 126]) + n.to_bytes(2, 'big') + payload
 
 
+IDLE_SECONDS = 180  # the client is told 120 and pings when idle
+
+
 async def ws_read(reader, limit=16384):
     b0, b1 = await reader.readexactly(2)
     n = b1 & 0x7f
@@ -114,6 +117,8 @@ class Registrar:
         self.publisher = publisher or entities.Publisher(serial, lambda *_: None)
         self._authorized = False  # a credential-checked channel request since the last subscribe
         self._writer = None
+        self._owner = None        # the session that owns the live state
+        self._challenger = False  # one more connection may wait to replace a dead session
         self.flow = setup_flow.SetupFlow(self, serial, 'https://' + api_host, digest)
 
     def save(self):
@@ -220,10 +225,17 @@ class Registrar:
         """One Pusher-style session. The upgrade reply must end with the accept header."""
         live = self.live
         mine = False
+        me = object()
+        # A controller that lost power leaves its old connection open here. Its next
+        # connection waits as a challenger and takes over once its subscription is
+        # authorized with the saved credential.
+        challenger = False
         try:
-            if writer.get_extra_info('peername')[0] != self.peer or live['connected']:
+            if writer.get_extra_info('peername')[0] != self.peer or (live['connected'] and self._challenger):
                 self.rejected += 1
                 return
+            if live['connected']:
+                challenger = self._challenger = True
             head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 15)
             lines = head.decode('latin1').split('\r\n')
             headers = {k.strip().lower(): v.strip()
@@ -237,10 +249,14 @@ class Registrar:
             date = time.strftime('%a, %d %b %Y %H:%M:%S GMT', time.gmtime())
             writer.write((f'HTTP/1.1 101 Switching Protocols\r\nDate: {date}\r\nConnection: upgrade\r\n'
                           f'Upgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n').encode())
-            mine = True
-            self._writer = writer
-            live.update(connected=True, subscribed=False, ping_sent=False, pong=False)
-            live['sessions'] += 1
+            def own():
+                nonlocal mine
+                mine, self._owner, self._writer = True, me, writer
+                live.update(connected=True, subscribed=False, ping_sent=False, pong=False)
+                live['sessions'] += 1
+
+            if not challenger:
+                own()
             lock = asyncio.Lock()
 
             async def send(text):
@@ -254,7 +270,8 @@ class Registrar:
             buffer = b''
             subscribed = None
             while True:
-                fin, op, payload = await ws_read(reader)
+                # The stock client pings when idle. Silence means the connection is dead.
+                fin, op, payload = await asyncio.wait_for(ws_read(reader), IDLE_SECONDS)
                 if op == 8:
                     break
                 if op == 9:
@@ -288,12 +305,18 @@ class Registrar:
                         print('Refused: channel not authorized', flush=True)
                         break
                     subscribed = channel
+                    if not mine:
+                        stale = self._writer
+                        own()
+                        if stale:
+                            stale.close()
+                        print('Replaced a realtime session that had gone quiet', flush=True)
                     await send(compact({'event': 'pusher_internal:subscription_succeeded',
                                         'data': '{}', 'channel': channel}))
                     live['subscribed'] = True
                     self.publisher.update(True)
                     print(self.label, 'subscribed to its channel', flush=True)
-                elif live['subscribed'] and isinstance(name, str) and name.startswith('client-'):
+                elif subscribed is not None and isinstance(name, str) and name.startswith('client-'):
                     data = event.get('data')
                     if isinstance(data, str):
                         try:
@@ -325,9 +348,11 @@ class Registrar:
                 asyncio.TimeoutError, ValueError):
             pass
         finally:
-            if mine:
+            if challenger:
+                self._challenger = False
+            if mine and self._owner is me:
                 live.update(connected=False, subscribed=False)
-                self._writer = None
+                self._writer = self._owner = None
                 self.publisher.update(False)
                 print('Realtime session closed', flush=True)
             writer.close()

@@ -1,6 +1,6 @@
 name: Shower enrollment simulator
 slug: shower_enrollment_sim
-version: "0.7.1"
+version: "0.7.2"
 description: Stock phone setup, local registration and a live session for a disposable virtual shower
 arch: [amd64]
 startup: once
