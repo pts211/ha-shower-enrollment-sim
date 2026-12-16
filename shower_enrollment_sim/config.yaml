@@ -1,0 +1,23 @@
+name: Shower enrollment simulator
+slug: shower_enrollment_sim
+version: "0.3.0"
+description: Stock phone setup and local registration for a disposable virtual shower
+arch: [amd64]
+startup: once
+boot: manual_only
+map:
+  - type: app_config
+    read_only: true
+# Published only for mode "service". The self-test never listens on the LAN.
+ports:
+  8443/tcp: null
+ports_description:
+  8443/tcp: Registration listener for the simulated shower (service mode only)
+options:
+  mode: selftest
+  peer: ""
+  invitation_sha256: ""
+schema:
+  mode: list(selftest|service)
+  peer: str?
+  invitation_sha256: str?
