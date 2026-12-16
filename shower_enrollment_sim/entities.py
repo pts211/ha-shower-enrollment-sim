@@ -1,0 +1,143 @@
+"""Read-only Home Assistant entities for the simulated shower, over MQTT discovery.
+
+Only validated scalar fields leave a report. There is no command topic:
+nothing published here can be written back to the shower.
+"""
+import json
+import os
+import re
+import time
+
+PORTS = range(1, 5)
+PREFIX = 'shower_sim'
+
+
+def project(report, previous):
+    """Keep known, well-formed fields of one `client-state-reported` event."""
+    state = dict(previous)
+    version = report.get('current_firmware_version')
+    if isinstance(version, str) and re.fullmatch(r'\d+\.\d+\.\d+', version):
+        state['firmware'] = version
+    body = report.get('data')
+    if report.get('type') not in ('state_change', 'shower_report') or not isinstance(body, dict):
+        return state
+    mode = body.get('current_mode')
+    if isinstance(mode, str) and re.fullmatch(r'[a-z-]{1,32}', mode):
+        state['mode'] = mode
+    for name, field in (('current', 'current_temperature'), ('target', 'target_temperature')):
+        value = body.get(field)
+        if type(value) is int and 0 <= value <= 255:
+            state[name] = None if value == 255 else value  # 255 means no reading
+    outlets = body.get('outlets')
+    if isinstance(outlets, list):
+        for item in outlets:
+            if (isinstance(item, dict) and item.get('position') in PORTS
+                    and type(item.get('active')) is bool):
+                state[f"outlet_{item['position']}"] = 'ON' if item['active'] else 'OFF'
+    state['reported'] = time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime())
+    return state
+
+
+def discovery(serial):
+    """Config topics and payloads for one device with read-only entities."""
+    base = f'{PREFIX}/{serial}'
+    device = {'identifiers': [f'{PREFIX}_{serial}'], 'name': f'Simulated shower {serial}',
+              'manufacturer': 'Shower simulator', 'model': 'TS3304TB (emulated stock 3.3.0)'}
+    common = {'state_topic': base + '/state', 'device': device,
+              'availability_topic': base + '/availability'}
+
+    def entity(kind, key, name, template, **extra):
+        payload = {**common, 'name': name, 'unique_id': f'{PREFIX}_{serial}_{key}',
+                   'value_template': template, **extra}
+        return f'homeassistant/{kind}/{PREFIX}_{serial}/{key}/config', payload
+
+    items = [
+        entity('binary_sensor', 'session', 'Local session', '{{ value_json.session }}',
+               device_class='connectivity'),
+        entity('sensor', 'firmware', 'Firmware', "{{ value_json.firmware | default('unknown') }}",
+               entity_category='diagnostic'),
+        entity('sensor', 'mode', 'Mode', "{{ value_json.mode | default('unknown') }}"),
+        entity('sensor', 'current', 'Water temperature', "{{ value_json.current | default(none) }}",
+               device_class='temperature', unit_of_measurement='°F'),
+        entity('sensor', 'target', 'Target temperature', "{{ value_json.target | default(none) }}",
+               device_class='temperature', unit_of_measurement='°F'),
+        entity('sensor', 'reported', 'Last report', "{{ value_json.reported | default(none) }}",
+               device_class='timestamp', entity_category='diagnostic'),
+    ]
+    items += [entity('binary_sensor', f'outlet_{i}', f'Outlet {i}',
+                     f"{{{{ value_json.outlet_{i} | default('OFF') }}}}") for i in PORTS]
+    return items
+
+
+class Publisher:
+    """Publishes through `send(topic, payload, retain)`. Holds no shower credential."""
+
+    def __init__(self, serial, send):
+        self.base = f'{PREFIX}/{serial}'
+        self.serial, self.send = serial, send
+        self.state = {}
+        self.session = False
+        self.sent = None
+
+    def announce(self):
+        for topic, payload in discovery(self.serial):
+            self.send(topic, json.dumps(payload), True)
+        self.send(self.base + '/availability', 'online', True)
+        self.sent = None
+        self.update(self.session)
+
+    def update(self, session, report=None):
+        self.session = session
+        if not session:
+            self.state = {}  # a closed session invalidates the whole snapshot
+        elif report is not None:
+            self.state = project(report, self.state)
+        payload = dict(self.state, session='ON' if session else 'OFF')
+        if payload != self.sent:
+            self.send(self.base + '/state', json.dumps(payload), True)
+            self.sent = payload
+
+
+async def broker():
+    """MQTT settings from Supervisor, or None. The password is never printed."""
+    token = os.environ.get('SUPERVISOR_TOKEN')
+    if not token:
+        return None
+    import aiohttp
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            async with session.get('http://supervisor/services/mqtt',
+                                   headers={'Authorization': 'Bearer ' + token}) as response:
+                if response.status != 200:
+                    return None
+                return (await response.json()).get('data')
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        return None
+
+
+def connect(serial, settings):
+    """A Publisher bound to the broker. Marks the device offline if the app stops."""
+    import paho.mqtt.client as mqtt
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f'{PREFIX}_{serial}')
+    if settings.get('username'):
+        client.username_pw_set(settings['username'], settings.get('password'))
+    if settings.get('ssl'):
+        client.tls_set()
+    base = f'{PREFIX}/{serial}'
+    client.will_set(base + '/availability', 'offline', retain=True)
+    publisher = Publisher(serial, lambda topic, payload, retain: client.publish(topic, payload, 1, retain))
+
+    def connected(client, userdata, flags, reason, properties):
+        print('Entity publishing', 'connected' if not reason.is_failure else 'refused', flush=True)
+        if not reason.is_failure:
+            publisher.announce()
+    client.on_connect = connected
+    client.connect_async(settings['host'], int(settings['port']))
+    client.loop_start()
+
+    def close():
+        client.publish(base + '/availability', 'offline', 1, True).wait_for_publish(3)
+        client.loop_stop()
+        client.disconnect()
+    publisher.close = close
+    return publisher

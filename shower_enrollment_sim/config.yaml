@@ -1,10 +1,13 @@
 name: Shower enrollment simulator
 slug: shower_enrollment_sim
-version: "0.4.0"
+version: "0.5.0"
 description: Stock phone setup, local registration and a live session for a disposable virtual shower
 arch: [amd64]
 startup: once
 boot: manual_only
+# Broker settings for the optional read-only entities. No Core API access.
+services:
+  - mqtt:want
 map:
   - type: app_config
     read_only: true
@@ -19,7 +22,9 @@ options:
   mode: selftest
   peer: ""
   invitation_sha256: ""
+  publish_entities: false
 schema:
   mode: list(selftest|service)
   peer: str?
   invitation_sha256: str?
+  publish_entities: bool?

@@ -23,6 +23,11 @@ import uuid
 
 from aiohttp import web
 
+try:
+    from . import entities
+except ImportError:
+    import entities
+
 DOMAIN = 'shower-sim.invalid'
 SERIAL = '9990001'  # synthetic. Never a bench or production controller.
 PORT = 8443
@@ -68,7 +73,7 @@ async def ws_read(reader, limit=16384):
 
 
 class Registrar:
-    def __init__(self, store, peer, invitation_sha256):
+    def __init__(self, store, peer, invitation_sha256, publisher=None):
         ipaddress.ip_address(peer)
         if len(invitation_sha256) != 64 or set(invitation_sha256) - set('0123456789abcdef'):
             raise ValueError('invitation_sha256 must be 64 lowercase hex characters')
@@ -84,6 +89,8 @@ class Registrar:
         self.live = dict(connected=False, subscribed=False, sessions=0, reports=0,
                          firmware=None, ping_sent=False, pong=False)
         self._ping = None
+        # Read-only HA entities. Without a broker the snapshot is still kept for status.
+        self.publisher = publisher or entities.Publisher(SERIAL, lambda *_: None)
         self._authorized = False  # a credential-checked channel request since the last subscribe
 
     def save(self):
@@ -93,7 +100,7 @@ class Registrar:
         return {'serial': SERIAL, 'registered': self.state['token'] is not None,
                 'registrations': self.state['registrations'],
                 'returns': self.state['returns'], 'auth_checks': self.state['auth_checks'],
-                'rejected': self.rejected, **self.live}
+                'rejected': self.rejected, **self.live, 'entities': self.publisher.sent}
 
     def refuse(self, why):
         self.rejected += 1
@@ -226,6 +233,7 @@ class Registrar:
                     await send(compact({'event': 'pusher_internal:subscription_succeeded',
                                         'data': '{}', 'channel': channel}))
                     live['subscribed'] = True
+                    self.publisher.update(True)
                     print('Simulated shower subscribed to its channel', flush=True)
                 elif live['subscribed'] and isinstance(name, str) and name.startswith('client-'):
                     data = event.get('data')
@@ -243,6 +251,7 @@ class Registrar:
                         live['reports'] += 1
                         version = data.get('current_firmware_version')
                         live['firmware'] = version if isinstance(version, str) and len(version) < 16 else None
+                        self.publisher.update(True, data)
                     if name == 'client-command-resp' and self._ping is not None \
                             and data.get('id') == self._ping and 'error' not in data:
                         live['pong'] = True
@@ -260,6 +269,7 @@ class Registrar:
         finally:
             if mine:
                 live.update(connected=False, subscribed=False)
+                self.publisher.update(False)
                 print('Realtime session closed', flush=True)
             writer.close()
 
@@ -269,7 +279,14 @@ async def serve(options, store, host='0.0.0.0', port=PORT, realtime_port=REALTIM
         from .run import tls
     except ImportError:
         from run import tls
-    registrar = Registrar(store, options['peer'], options['invitation_sha256'])
+    publisher = None
+    if options.get('publish_entities'):
+        settings = await entities.broker()
+        if settings:
+            publisher = entities.connect(SERIAL, settings)
+        else:
+            print('No MQTT service from Supervisor. Entities are not published.', flush=True)
+    registrar = Registrar(store, options['peer'], options['invitation_sha256'], publisher)
     app = web.Application(client_max_size=2048)
     app.router.add_route('*', '/{path:.*}', registrar.handle)
     runner = web.AppRunner(app, access_log=None)
@@ -285,4 +302,6 @@ async def serve(options, store, host='0.0.0.0', port=PORT, realtime_port=REALTIM
         await asyncio.Event().wait()
     finally:
         realtime.close()
+        if publisher:
+            publisher.close()
         await runner.cleanup()
