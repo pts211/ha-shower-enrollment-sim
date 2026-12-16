@@ -1,6 +1,6 @@
 # Shower enrollment simulator (Home Assistant app repository)
 
-Private test repository. One app for a simulated shower with the synthetic
+Test repository. One app for a simulated shower with the synthetic
 serial 9990001. It contains emulator code and the app manifest only: no
 firmware images, keys, tokens or device data. The source of truth is the
 `smart-shower-valve` project, `homeassistant/apps/stock_enrollment`.
