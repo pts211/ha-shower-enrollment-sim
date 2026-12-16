@@ -101,7 +101,9 @@ class Registrar:
         if self.store.is_file():
             saved = json.loads(self.store.read_text())
             # A new invitation hash in the options starts a new test profile.
-            if self.invitation is None or saved.get('invitation') == self.invitation:
+            # A registration belongs to one controller. Another serial starts clean.
+            if saved.get('serial', SERIAL) == self.serial and (
+                    self.invitation is None or saved.get('invitation') == self.invitation):
                 self.state.update({k: saved[k] for k in self.state if k in saved})
                 self.invitation = self.invitation or self.state['invitation']
         self.rejected = 0
@@ -115,7 +117,7 @@ class Registrar:
         self.flow = setup_flow.SetupFlow(self, serial, 'https://' + api_host, digest)
 
     def save(self):
-        self.store.write_text(json.dumps(self.state))
+        self.store.write_text(json.dumps(dict(self.state, serial=self.serial)))
 
     def invite(self, invitation_sha256):
         """A one-use invitation issued by the setup page."""
