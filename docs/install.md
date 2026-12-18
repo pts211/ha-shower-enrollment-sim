@@ -31,8 +31,9 @@ Moen**.
 - In the app's configuration, set **Home Assistant address** to the
   IPv4 address of your Home Assistant, for example `192.168.1.20`, and
   turn on **Send firmware**.
-- Put Moen's unmodified controller firmware 3.3.0,
-  `cfw-3.3.0.decrypted.bin`, in the app's configuration folder: the
+- Download Moen's unmodified controller firmware 3.3.0,
+  [`cfw-3.3.0.decrypted.bin`](https://github.com/pts211/ha-u-by-moen-local/releases/download/moen-firmware-3.3.0/cfw-3.3.0.decrypted.bin), and put it in the app's
+  configuration folder: the
   folder named after the app under `addon_configs`, reachable with the
   Samba or file editor apps. The app accepts only the file with this
   SHA-256:

@@ -50,7 +50,9 @@ accept having to replace the controller, do not install this.**
 ## Going back to Moen's firmware
 
 You need Moen's unmodified controller firmware 3.3.0,
-`cfw-3.3.0.decrypted.bin`, the same file the converter uses.
+[`cfw-3.3.0.decrypted.bin`](https://github.com/pts211/ha-u-by-moen-local/releases/download/moen-firmware-3.3.0/cfw-3.3.0.decrypted.bin), the same file the converter uses.
+Check that its SHA-256 is
+`c52848d41d4f27e7c3e07cb37ae116505a5443ef1cbaff61c584d9651bd43235`.
 
 1. Put the file in the `u_by_moen_local` folder of your Home Assistant
    configuration.

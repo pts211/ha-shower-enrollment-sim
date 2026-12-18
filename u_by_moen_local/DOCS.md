@@ -33,8 +33,8 @@ to Moen or to anyone else.
 
 ## The firmware file
 
-Put Moen's unmodified controller firmware 3.3.0,
-`cfw-3.3.0.decrypted.bin`, in this app's configuration folder
+Download Moen's unmodified controller firmware 3.3.0,
+[`cfw-3.3.0.decrypted.bin`](https://github.com/pts211/ha-u-by-moen-local/releases/download/moen-firmware-3.3.0/cfw-3.3.0.decrypted.bin), and put it in this app's configuration folder
 (the folder named after this app under `addon_configs`, reachable with the Samba or file editor apps). The app
 checks that it is exactly that file:
 

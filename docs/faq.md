@@ -30,7 +30,9 @@ No. Neither the valve nor its firmware.
 From two parts. This project's part is a patch: only its changes. The
 converter applies it to Moen's unmodified 3.3.0 controller firmware on
 your own Home Assistant and prepares the result for your controller
-alone. No modified Moen firmware image is distributed.
+alone. No modified Moen firmware image is distributed. Moen's file is
+offered on its own, unmodified, on the
+[releases page](https://github.com/pts211/ha-u-by-moen-local/releases/tag/moen-firmware-3.3.0).
 
 **Why only firmware 3.3.0?**
 A patch fits one exact firmware version. The converter refuses any
