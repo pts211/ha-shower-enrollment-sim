@@ -7,9 +7,9 @@ One app that moves a U by Moen smart shower controller (TS3304, Moen
 firmware 3.3.0) from Moen's cloud to local control on your own Home
 Assistant.
 
-**In development.** It has converted the author's own controller.
-Nobody else has used it. The controller is a sealed unit: read the
-app's documentation before trying it.
+**Early release.** It has had little testing beyond one household. The controller is a sealed unit and a failed
+conversion may not be recoverable: read the app's documentation
+before trying it.
 
 ## Add this repository
 
@@ -27,6 +27,9 @@ Or: Settings, Apps, Install app, Repositories, and add
 
 This repository holds the app's code and one firmware patch, which is
 this project's own work and contains none of Moen's firmware. It holds
-no firmware images, keys or device data. It is a generated copy: the
-project is developed elsewhere, so please open issues here and not
-pull requests.
+no firmware images, keys or device data.
+
+## Problems and questions
+
+Please open an issue. Pull requests cannot be merged here: the files
+in this repository are published from another source.

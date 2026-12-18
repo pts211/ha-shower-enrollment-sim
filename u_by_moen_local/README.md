@@ -7,6 +7,6 @@ Moves one U by Moen smart shower controller (TS3304, Moen firmware
 Assistant. You use it once per shower and can stop it afterwards. The
 everyday part is the separate **U by Moen Local** integration.
 
-**In development.** It has converted the author's own controller. Read
-the Documentation tab before using it: the controller is a sealed unit
-and a failed conversion may not be recoverable.
+**Early release.** It has had little testing beyond one household. Read the
+Documentation tab before using it: the controller is a sealed unit and
+a failed conversion may not be recoverable.
