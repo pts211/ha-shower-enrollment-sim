@@ -89,3 +89,13 @@ Start with the [install guide](docs/install.md).
 Please open an issue on the repository of the piece concerned. Pull
 requests cannot be merged here: the files in this repository are
 published from another source.
+
+## Licence
+
+This project's own code, documentation and firmware patches are
+licensed under the [GNU General Public License, version 3](LICENSE)
+(`GPL-3.0-only`). Copyright the U by Moen Local contributors.
+
+The licence does not cover Moen's firmware. That is Moen's work, and
+it is offered unmodified as a separate file. "Moen" and "U by Moen"
+are trademarks of their owner.
