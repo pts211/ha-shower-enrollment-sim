@@ -19,6 +19,12 @@ def project(report, previous):
     if isinstance(version, str) and re.fullmatch(r'\d+\.\d+\.\d+', version):
         state['firmware'] = version
     body = report.get('data')
+    # HomeKit: the setting is in the settings report, capability and pairing in the shower report.
+    if report.get('type') == 'settings' and isinstance(body, dict) and type(body.get('homekit_enable')) is bool:
+        state['homekit_enabled'] = body['homekit_enable']
+    for name in ('homekit_capable', 'homekit_paired'):
+        if type(report.get(name)) is bool:
+            state[name] = report[name]
     if report.get('type') not in ('state_change', 'shower_report') or not isinstance(body, dict):
         return state
     mode = body.get('current_mode')

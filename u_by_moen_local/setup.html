@@ -76,6 +76,16 @@
     <div id="facts" class="card" hidden>
       <dl id="fact-list"></dl>
     </div>
+    <div id="homekit-card" class="card" hidden>
+      <b>HomeKit pairing</b>
+      <p id="homekit-status" class="note" style="margin:.25rem 0 .5rem"></p>
+      <p class="note" style="margin:.25rem 0 .5rem">Local firmware is reached only through the shower's HomeKit
+        pairing with Home Assistant. Turn HomeKit on here, add the shower in Home Assistant under
+        Settings, Devices &amp; services (HomeKit Device) with its pairing code, then press Check again.
+        Do this before sending local firmware.</p>
+      <button id="homekit-on" type="button">Turn HomeKit on</button>
+      <button id="homekit-check" type="button" class="quiet">Check again</button>
+    </div>
     <div id="update-card" class="card" hidden>
       <b>Controller firmware</b>
       <p id="update-status" class="note" style="margin:.25rem 0 .5rem"></p>
@@ -131,6 +141,7 @@ function render(view) {
   $('app-open').hidden = !(view.stage === 'sent' && $('app-open').getAttribute('href'));
   $('app-copy').hidden = $('app-open').hidden;
   renderUpdate(view);
+  renderHomekit(view);
   renderKeys(view);
   const e = view.entities || {};
   const facts = [['Serial', view.serial], ['Firmware', view.firmware], ['Mode', e.mode],
@@ -145,6 +156,23 @@ function render(view) {
     return [dt, dd];
   }));
 }
+
+function renderHomekit(view) {
+  const h = view.homekit || {};
+  $('homekit-card').hidden = view.stage !== 'connected';
+  const said = view.homekit_message || (h.capable === false ? 'This controller reports that it has no HomeKit.'
+    : h.enabled == null && h.paired == null ? 'Not known yet. Press Check again.'
+    : (h.enabled ? 'HomeKit is on' : h.enabled === false ? 'HomeKit is off' : 'Setting not known')
+      + (h.paired ? ', and the shower is paired.' : h.paired === false ? ', and the shower is not paired.' : '.'));
+  $('homekit-status').textContent = said;
+  $('homekit-on').hidden = h.enabled === true || h.capable === false;
+}
+for (const [id, enable] of [['homekit-on', true], ['homekit-check', false]])
+  $(id).addEventListener('click', async () => {
+    const { data } = await api('homekit', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                           body: JSON.stringify({ enable }) });
+    if (data) render(data);
+  });
 
 const updateText = {
   offered: 'Waiting for the controller to fetch the package.',

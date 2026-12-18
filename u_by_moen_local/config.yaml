@@ -1,6 +1,6 @@
 name: Local Control for U by Moen
 slug: u_by_moen_local
-version: "1.0.0"
+version: "1.2.0"
 description: Unofficial. Moves a U by Moen shower to local control. Not affiliated with or endorsed by Moen.
 arch: [amd64, aarch64]
 startup: application
@@ -19,19 +19,25 @@ map:
 ports:
   8443/tcp: 8443
   8444/tcp: 8444
+  844/tcp: 844
 ports_description:
   8443/tcp: Registration and firmware download. The shower connects to this as port 443 of api_host.
   8444/tcp: Realtime channel. The shower connects to this as port 443 of ws-<cluster>.pusher.com.
+  844/tcp: Realtime channel when home_address is set. The shower connects to this port directly.
 options:
+  home_address: ""
   api_host: ""
   cluster: local
   publish_entities: false
   allow_updates: false
 schema:
-  api_host: str
+  home_address: str?
+  home_dns: str?
+  api_host: str?
   cluster: str?
   peer: str?
   publish_entities: bool?
   allow_updates: bool?
   serial: str?
+  allow_unpaired: bool?
   invitation_sha256: str?

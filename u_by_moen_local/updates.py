@@ -32,10 +32,16 @@ SETTLE = 900       # seconds allowed from download to the controller's return
 #               target equal to its running version, so a repacked stock image
 #               is requested under the next number.
 #   runs_on     running versions the image may be sent to
+#   local       the image starts in local mode: it does not come back to this service, and the
+#               only way to reach it afterwards is its HomeKit pairing. It is sent only to a
+#               controller that reports HomeKit on and paired.
 IMAGES = {
     'c52848d41d4f27e7c3e07cb37ae116505a5443ef1cbaff61c584d9651bd43235': dict(
         file='cfw-3.3.0.decrypted.bin', label='Stock 3.3.0, repacked for this controller',
         reports='3.3.0', request_as='3.3.1', runs_on=('3.3.0',)),
+    '31340e367642689f5247dbc0f81ead5cf0f5c5b500475aeef5c0b1be93ec88b4': dict(
+        file='cfw-3.5.3.plain.bin', label='Local firmware 3.5.3',
+        reports='3.5.3', request_as='3.5.3', runs_on=('3.3.0',), local=True),
 }
 
 
@@ -100,7 +106,7 @@ class Updater:
             path = self.config / image['file']
             if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
                 found.append(dict(id=digest, label=image['label'], reports=image['reports'],
-                                  runs_on=list(image['runs_on'])))
+                                  runs_on=list(image['runs_on']), local=bool(image.get('local'))))
         return found
 
     def busy(self):
@@ -146,7 +152,13 @@ class Updater:
         if self.stage != 'downloaded' or not isinstance(message, str):
             return
         if message.startswith('Upgrade succeeded'):
-            self.stage = 'succeeded'
+            if self.image.get('local'):
+                # It will not be back: the controller's own success message is the last word here.
+                self.reset('installed', f"The controller accepted firmware {self.image['reports']} and is "
+                           'restarting in local mode. It does not return to this page. Look for it in '
+                           'Home Assistant through its HomeKit pairing.')
+            else:
+                self.stage = 'succeeded'
         elif message.startswith('Upgrade failed'):
             self.reset('failed', 'The controller rejected the package. Nothing was installed.')
 

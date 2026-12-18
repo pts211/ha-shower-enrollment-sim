@@ -54,6 +54,13 @@ INGRESS_PROXY = '172.30.32.2'  # the only address HA ingress connects from
 # local DNS entry reaches nothing.
 CLUSTER = 'local'
 REALTIME_HOST = f'ws-{CLUSTER}.pusher.com'
+# A home network has nothing that answers for that name. The stock client accepts a cluster of
+# up to 20 characters and reads a host and a port from it, ended by a slash, so the service can
+# name a public wildcard DNS entry for its own address instead: ws-c0a8010a.nip.io:844 for
+# 192.168.1.10. Twenty characters leave a three-digit port, hence the extra listener.
+HOME_DNS = 'nip.io'
+HOME_REALTIME_PORT = 844
+CLUSTER_LIMIT = 20
 APP_KEY = '51a0000000000000051a'  # synthetic, only shapes the WebSocket path
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
@@ -62,6 +69,25 @@ WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 HOME_NETWORKS = [ipaddress.ip_network(block) for block in (
     '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '127.0.0.0/8',
     'fc00::/7', 'fe80::/10', '::1/128')]
+
+
+def home_names(address, port=PORT, realtime_port=HOME_REALTIME_PORT, dns=HOME_DNS):
+    """The api_host and cluster for a home network, from this service's own IPv4 address."""
+    ip = ipaddress.ip_address(address)
+    if ip.version != 4 or not any(ip in block for block in HOME_NETWORKS):
+        raise ValueError('home_address must be a private IPv4 address')
+    cluster = f'{ip.packed.hex()}.{dns}:{realtime_port}/'
+    if len(cluster) > CLUSTER_LIMIT or not re.fullmatch(r'[a-z0-9.-]+', dns):
+        raise ValueError(f'the realtime name {cluster!r} is longer than the stock firmware accepts '
+                         f'({CLUSTER_LIMIT} characters): use a shorter DNS name or port')
+    return f'{ip}:{port}', cluster
+
+
+def realtime_of(cluster):
+    """The host and port a stock controller connects to for this cluster value."""
+    host, _, rest = f'ws-{cluster}.pusher.com:443'.partition('/')
+    host, _, port = host.partition(':')
+    return host, int(port) if port else (80 if rest else 443)
 
 
 def digest(text):
@@ -129,7 +155,7 @@ async def ws_read(reader, limit=16384):
 class Registrar:
     def __init__(self, store, peer, invitation_sha256, publisher=None, *,
                  serial=None, api_host=DOMAIN, cluster=CLUSTER, config=None, allow_updates=False,
-                 publishers=None):
+                 publishers=None, allow_unpaired=False):
         """`peer` limits clients to one address. Empty allows any private address.
 
         `serial` pins the one serial that may register. Without it the first
@@ -138,7 +164,8 @@ class Registrar:
         if peer:
             ipaddress.ip_address(peer)
         if (serial is not None and not re.fullmatch(r'[0-9]{6,10}', serial)) \
-                or not re.fullmatch(r'[a-z0-9]{2,12}', cluster) or not re.fullmatch(r'[a-z0-9.-]{4,56}', api_host):
+                or not re.fullmatch(r'[a-z0-9]{2,12}|[a-z0-9.-]{4,18}:[0-9]{2,4}/', cluster) \
+                or len(cluster) > CLUSTER_LIMIT or not re.fullmatch(r'[a-z0-9.-]{4,56}(:[0-9]{2,5})?', api_host):
             raise ValueError('serial, cluster or api_host is malformed')
         self.pinned, self.api_host, self.cluster = serial, api_host, cluster
         # Empty means invitations come only from the setup page.
@@ -149,6 +176,7 @@ class Registrar:
         self.state = {'invitation': None, 'token': None, 'channel': None, 'serial': serial,
                       'registrations': 0, 'returns': 0, 'auth_checks': 0}
         self.allow_updates = bool(allow_updates)
+        self.allow_unpaired = bool(allow_unpaired)   # test harness only: the emulator has no HomeKit to pair
         # Firmware keys live apart from the registration and outlast it.
         self.archive = keystore.Archive(Path(store).with_name('keys.json'))
         if self.store.is_file():
@@ -236,7 +264,8 @@ class Registrar:
 
     def status(self):
         return {'serial': self.serial, 'api_host': self.api_host,
-                'realtime_host': f'ws-{self.cluster}.pusher.com', 'registered': self.state['token'] is not None,
+                'realtime_host': realtime_of(self.cluster)[0], 'realtime_port': realtime_of(self.cluster)[1],
+                'api_port': int(self.api_host.partition(':')[2] or 443), 'registered': self.state['token'] is not None,
                 'registrations': self.state['registrations'],
                 'returns': self.state['returns'], 'auth_checks': self.state['auth_checks'],
                 'rejected': self.rejected, **self.live, 'entities': self.publisher.sent,
@@ -252,6 +281,11 @@ class Registrar:
             raise updates.UpdateError('The shower is not connected.')
         if shown.get('mode') != 'off' or any(shown.get(f'outlet_{i}') != 'OFF' for i in range(1, 5)):
             raise updates.UpdateError('The shower must be off with every outlet closed.')
+        if (updates.IMAGES.get(image_id) or {}).get('local') and not self.allow_unpaired \
+                and not (shown.get('homekit_enabled') and shown.get('homekit_paired')):
+            raise updates.UpdateError('This firmware runs without this service, and afterwards the shower can only '
+                                      'be reached through its HomeKit pairing. Turn HomeKit on, pair the shower '
+                                      'with Home Assistant, press Check again, and then send it.')
         version = self.updater.prepare(image_id, self.archive.get(self.serial), live['firmware'], live['sessions'])
         rpc = {'jsonrpc': '2.0', 'method': 'upgrade', 'id': secrets.randbelow(9000) + 1000,
                'params': {'type': 'cfw', 'version': version, 'url': 'https://' + self.api_host}}
@@ -261,6 +295,36 @@ class Registrar:
             self.updater.reset('failed', 'The command could not be sent.')
             raise updates.UpdateError('The shower is not connected.') from None
         print(self.label, 'was sent an upgrade command for', self.updater.image['label'], flush=True)
+
+    async def _command(self, method):
+        rpc = {'jsonrpc': '2.0', 'method': method, 'id': secrets.randbelow(9000) + 1000}
+        await self._send(compact({'event': 'client-command', 'channel': self._channel, 'data': compact(rpc)}))
+
+    async def homekit(self, enable):
+        """Ask for fresh reports, and with `enable` first turn the HomeKit setting on. Raises UpdateError.
+
+        One way only. Turning the setting off can erase pairings, so this service never does.
+        """
+        live, shown = self.live, self.publisher.sent or {}
+        if self.state['token'] is None or not (live['subscribed'] and live['pong']) or self._send is None:
+            raise updates.UpdateError('The shower is not connected.')
+        if self.updater.busy():
+            raise updates.UpdateError('An update is in progress.')
+        try:
+            if enable:
+                if live['firmware'] != '3.3.0':
+                    raise updates.UpdateError('Only for a shower on firmware 3.3.0.')
+                if shown.get('mode') != 'off' or any(shown.get(f'outlet_{i}') != 'OFF' for i in range(1, 5)):
+                    raise updates.UpdateError('The shower must be off with every outlet closed.')
+                if shown.get('homekit_capable') is False:
+                    raise updates.UpdateError('This controller reports that it has no HomeKit.')
+                await self._send(compact({'event': 'client-state-desired', 'channel': self._channel,
+                                          'data': compact({'type': 'settings', 'data': {'homekit_enable': True}})}))
+                print(self.label, 'was sent the setting that turns HomeKit on', flush=True)
+            await self._command('do_settings_report')
+            await self._command('do_shower_report')
+        except (ConnectionError, RuntimeError):
+            raise updates.UpdateError('The shower is not connected.') from None
 
     def refuse(self, why):
         self.rejected += 1
@@ -277,7 +341,7 @@ class Registrar:
             self.refuse('unexpected source address')
         if request.method == 'GET' and request.path == '/status':
             return web.json_response(self.status())
-        if request.host.split(':')[0] != self.api_host:
+        if request.host.split(':')[0] != self.api_host.split(':')[0]:
             self.refuse('unexpected host name')
         if request.method == 'POST' and request.path == '/v7/showers':
             pairs = parse_qsl(await request.text(), keep_blank_values=True, max_num_fields=32)
@@ -508,8 +572,10 @@ def page_app(registrar, allowed):
         return web.Response(text=html, content_type='text/html')
 
     def view():
+        sent = registrar.publisher.sent or {}
         shown = dict(flow.view(), update=registrar.updater.view(), images=[], keys=registrar.archive.listing(),
-                     serial=registrar.serial, delivery=registrar.allow_updates)
+                     serial=registrar.serial, delivery=registrar.allow_updates,
+                     homekit={name: sent.get('homekit_' + name) for name in ('capable', 'enabled', 'paired')})
         if registrar.allow_updates and shown['stage'] in ('registered', 'connected'):
             shown['images'] = registrar.updater.available()
         return shown
@@ -530,6 +596,18 @@ def page_app(registrar, allowed):
             await registrar.start_update(image)
         except updates.UpdateError as error:
             return web.json_response(dict(view(), update={'stage': 'refused', 'message': str(error), 'image': None}))
+        return web.json_response(view())
+
+    async def homekit(request):
+        """Turn the HomeKit setting on, or only ask the shower for fresh reports."""
+        try:
+            enable = bool((await request.json()).get('enable'))
+        except (ValueError, AttributeError):
+            raise web.HTTPBadRequest() from None
+        try:
+            await registrar.homekit(enable)
+        except updates.UpdateError as error:
+            return web.json_response(dict(view(), homekit_message=str(error)))
         return web.json_response(view())
 
     async def app_link(request):
@@ -574,6 +652,7 @@ def page_app(registrar, allowed):
     app.router.add_post('/remove', remove)
     app.router.add_post('/app-link', app_link)
     app.router.add_post('/update', update)
+    app.router.add_post('/homekit', homekit)
     app.router.add_post('/keys/export', keys_export)
     app.router.add_post('/keys/import', keys_import)
     return app
@@ -581,9 +660,18 @@ def page_app(registrar, allowed):
 
 async def serve(options, store, host='0.0.0.0', port=PORT, realtime_port=REALTIME_PORT,
                 page_host='0.0.0.0', page_from=(INGRESS_PROXY,), config='/config'):
-    api_host = options.get('api_host') or ''
+    api_host, cluster, home = options.get('api_host') or '', options.get('cluster') or CLUSTER, None
+    if options.get('home_address'):
+        # An ordinary home network: no DNS entries and no port forwarding. The shower is given
+        # this service's address and ports outright.
+        try:
+            api_host, cluster = home_names(options['home_address'], port, dns=options.get('home_dns') or HOME_DNS)
+        except ValueError as error:
+            raise SystemExit(f'Option home_address: {error}') from None
+        home = realtime_of(cluster)
     if not api_host:
-        raise SystemExit('Set the option api_host to the name or address showers use to reach this service.')
+        raise SystemExit('Set the option home_address to this Home Assistant\'s address on the home network, '
+                         'or api_host to the name showers use to reach this service.')
     publishers = None
     if options.get('publish_entities'):
         settings = await entities.broker()
@@ -593,21 +681,23 @@ async def serve(options, store, host='0.0.0.0', port=PORT, realtime_port=REALTIM
             print('No MQTT service from Supervisor. Entities are not published.', flush=True)
     registrar = Registrar(store, options.get('peer') or '', options.get('invitation_sha256') or '',
                           serial=options.get('serial') or None, api_host=api_host,
-                          cluster=options.get('cluster') or CLUSTER, config=config,
-                          allow_updates=options.get('allow_updates'), publishers=publishers)
+                          cluster=cluster, config=config,
+                          allow_updates=options.get('allow_updates'), publishers=publishers,
+                          allow_unpaired=options.get('allow_unpaired'))
     app = web.Application(client_max_size=4096)
     app.router.add_route('*', '/{path:.*}', registrar.handle)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     with TemporaryDirectory() as tmp:
-        context = tls(tmp, api_host)
+        context = tls(tmp, api_host.split(':')[0])
     await web.TCPSite(runner, host, port, ssl_context=context).start()
     realtime = await asyncio.start_server(registrar.realtime, host, realtime_port, ssl=context)
+    short = await asyncio.start_server(registrar.realtime, host, home[1], ssl=context) if home else None
     pages = web.AppRunner(page_app(registrar, page_from), access_log=None)
     await pages.setup()
     await web.TCPSite(pages, page_host, PAGE_PORT).start()
     print(f'Converter service: showers reach it as {registrar.api_host} and {registrar.status()["realtime_host"]}, '
-          f'ports {port} and {realtime_port}. '
+          f'ports {port} and {home[1] if home else realtime_port}. '
           f'{"Only " + registrar.peer + " may connect" if registrar.peer else "Any private address may connect"}. '
           f'{registrar.label}{" is registered" if registrar.status()["registered"] else ""}. '
           f'Keys held for {len(registrar.archive.records)} controller(s). '
@@ -616,6 +706,8 @@ async def serve(options, store, host='0.0.0.0', port=PORT, realtime_port=REALTIM
         await asyncio.Event().wait()
     finally:
         realtime.close()
+        if short:
+            short.close()
         if getattr(registrar.publisher, 'close', None):
             registrar.publisher.close()
         await pages.cleanup()
