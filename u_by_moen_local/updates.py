@@ -52,9 +52,9 @@ IMAGES = {
         file='cfw-3.3.0.decrypted.bin', label='Stock 3.3.0, repacked for this controller',
         reports='3.3.0', request_as='3.3.1', runs_on=('3.3.0',)),
     # Made from the stock image above and a patch. There is no image file for it.
-    '63a50853f4ad6c20d47b29f70d36d6f81f73e018d731296cc4d710b09fbafcea': dict(
-        patch='cfw-3.5.5.ulpatch', base='c52848d41d4f27e7c3e07cb37ae116505a5443ef1cbaff61c584d9651bd43235',
-        label='Local firmware 3.5.5', reports='3.5.5', request_as='3.5.5', runs_on=('3.3.0',), local=True),
+    '03cfb43a545c69f0b58c20928a390d805fa5d1b8161acce032990827a78b3970': dict(
+        patch='cfw-3.5.6.ulpatch', base='c52848d41d4f27e7c3e07cb37ae116505a5443ef1cbaff61c584d9651bd43235',
+        label='Local firmware 3.5.6', reports='3.5.6', request_as='3.5.6', runs_on=('3.3.0',), local=True),
 }
 # Patches ship with the app. Run from the project's own repository they are beside their builds.
 def patch_dirs(here):

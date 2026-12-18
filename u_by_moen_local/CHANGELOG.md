@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.6
+
+- Local firmware 3.5.6: the controller no longer restarts once an hour.
+
 ## 1.3.5
 
 - An icon and a logo.
