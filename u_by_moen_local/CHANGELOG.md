@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.5
+
+- An icon and a logo.
+
 ## 1.3.4
 
 - Documentation, changelog and names for the options.
