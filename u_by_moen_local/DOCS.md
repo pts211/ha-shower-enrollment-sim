@@ -64,8 +64,8 @@ outlet closed, at each step that sends something to it.
    Assistant.
 4. **Turn HomeKit on.** The controller restarts. Give it two minutes.
 5. **Pair the shower** in Home Assistant: Settings, Devices & services,
-   the discovered HomeKit Device, with the shower's HomeKit pairing
-   code. No Apple device or account is involved. Then press **Check
+   the discovered HomeKit Device, with the HomeKit setup code shown on
+   the controller's screen. No Apple device or account is involved. Then press **Check
    again** here. It should say HomeKit is on and the shower is paired.
 6. **Send firmware.** Choose *Local firmware*, type the shower's serial
    number and send. The controller downloads it, checks it, writes it
