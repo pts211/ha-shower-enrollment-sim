@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.9
+
+- Local firmware 3.5.7: presets and outlet icons can be read and changed from Home Assistant,
+  in the options of the U by Moen Local integration (0.8.0 or later).
+
 ## 1.3.8
 
 - The Shower settings card added in 1.3.7 is removed. Presets and outlet icons belong in the

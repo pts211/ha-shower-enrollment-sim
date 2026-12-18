@@ -133,7 +133,8 @@ converter.
    hold the bottom side key for five seconds, press **Settings**, pick
    a row with temperature up and down, press **Change**, then **Save**.
    *Outdoor temperature* and *Room controls* start off.
-5. Set up presets, outlets and limits again on the controller.
+5. Set up the presets and outlet icons again: in the integration's
+   options choose **Preset 1**, **Preset 2** and **Outlet icons**.
 6. Check the basics: the time on the screen, a shower started and
    stopped from the controller, the same from Home Assistant, and the
    shower from its own buttons with Home Assistant stopped.

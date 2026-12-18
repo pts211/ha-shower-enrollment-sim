@@ -59,7 +59,25 @@ The **U by Moen Local** integration adds:
 | Outside temperature | From the weather entity you chose. |
 | Screen | A light entity: on is awake, off is asleep, brightness is the backlight. The controller does not sleep during a shower, and a key press always wakes it. |
 | Room controls | Up to four lights, fans or switches of your choice, switched from the shower's Controls screen. Choose them in the integration's options. |
+| Presets and outlet icons | The shower's two presets and the picture beside each outlet, read from the shower and changed in the integration's options. |
 | Firmware | An update entity showing the installed firmware version. |
+
+### Presets and outlet icons
+
+Open **Settings → Devices & services → U by Moen Local → Configure**
+and choose **Preset 1**, **Preset 2** or **Outlet icons**. Each form
+shows what the shower holds now.
+
+A preset has a name, a greeting, a temperature in degrees Fahrenheit,
+the outlets it opens, and the shower's own options for when the water
+is warm and for a timer. Names and greetings are up to 30 plain
+characters, without accented letters. An outlet icon is one of the
+seven pictures the controller has: rain head, shower head, angled
+shower head, hand shower, body spray left and right, and tub spout.
+
+The shower takes these changes only while it is off. Saving a preset
+does not start it. This needs firmware 3.5.7 and integration 0.8.0 or
+later.
 
 ## Firmware updates
 
