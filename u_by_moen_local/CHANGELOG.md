@@ -1,9 +1,13 @@
 # Changelog
 
+## 1.3.8
+
+- The Shower settings card added in 1.3.7 is removed. Presets and outlet icons belong in the
+  U by Moen Local integration, where they can be changed at any time.
+
 ## 1.3.7
 
-- **Shower settings**: name the two presets, set their temperature and outlets, and choose an
-  icon for each outlet, before the firmware is sent.
+- Shower settings: presets and outlet icons sent before the firmware. Removed in 1.3.8.
 
 ## 1.3.6
 

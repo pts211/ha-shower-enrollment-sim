@@ -138,9 +138,6 @@ IDLE_SECONDS = 180  # the client is told 120 and pings when idle
 # long, and only a few may wait at once, so a controller that is not this service's shower
 # cannot hold the place of the one that is.
 PENDING_SECONDS = 30
-# The outlet icons in the controller's own order, as its vendor's app offers them.
-ICONS = ('Rain head', 'Shower head', 'Angled shower head', 'Hand shower', 'Body spray, left',
-         'Body spray, right', 'Tub spout')
 PENDING_LIMIT = 4
 AUTHORIZED_SECONDS = 60
 REPORT_WAIT = 8      # seconds a requested report may take before the shower is asked to reconnect
@@ -344,69 +341,6 @@ class Registrar:
             if self._refresh and not self._refresh.done():
                 self._refresh.cancel()
             self._refresh = asyncio.ensure_future(self._reconnect_unless_reported(live['reports'], self._owner))
-
-    async def configure(self, form):
-        """Send presets and outlet icons to a stock controller, as its vendor's app would.
-
-        `form`: {"presets": [{"position", "title", "target_temperature", "outlets": [positions]}],
-                 "outlet_icon": [{"position", "icon"}]}. Either part may be left out.
-        A preset is sent whole: the controller starts each one from its power-button settings, so
-        what is not being changed is taken from the preset the controller last reported.
-        Raises UpdateError."""
-        live, shown = self.live, self.publisher.sent or {}
-        if self.state['token'] is None or not (live['subscribed'] and live['pong']) or self._send is None:
-            raise updates.UpdateError('The shower is not connected.')
-        if self.updater.busy():
-            raise updates.UpdateError('An update is in progress.')
-        if live['firmware'] != '3.3.0':
-            raise updates.UpdateError('Only for a shower on firmware 3.3.0.')
-        if shown.get('mode') != 'off' or any(shown.get(f'outlet_{i}') != 'OFF' for i in range(1, 5)):
-            raise updates.UpdateError('The shower must be off with every outlet closed.')
-        if not isinstance(form, dict):
-            raise updates.UpdateError('Nothing to send.')
-        icons, presets = form.get('outlet_icon') or [], form.get('presets') or []
-        if not isinstance(icons, list) or not isinstance(presets, list) or not (icons or presets):
-            raise updates.UpdateError('Nothing to send.')
-        seen = set()
-        for row in icons:
-            if (not isinstance(row, dict) or set(row) != {'position', 'icon'} or row['position'] not in range(1, 5)
-                    or row['position'] in seen or type(row['icon']) is not int or not 0 <= row['icon'] < len(ICONS)):
-                raise updates.UpdateError('Choose an icon for outlets 1 to 4.')
-            seen.add(row['position'])
-        maximum = shown.get('max_temperature') or 120
-        records, seen = [], set()
-        for wanted in presets:
-            known = {preset['position']: preset for preset in shown.get('presets') or []}
-            if not isinstance(wanted, dict) or wanted.get('position') not in (1, 2) or wanted['position'] in seen:
-                raise updates.UpdateError('Presets are numbered 1 and 2.')
-            seen.add(wanted['position'])
-            if wanted['position'] not in known:
-                raise updates.UpdateError('The shower has not reported its presets yet. Press Check again, then send.')
-            title, target, on = wanted.get('title'), wanted.get('target_temperature'), wanted.get('outlets')
-            if (not isinstance(title, str) or not title.strip() or not title.isprintable()
-                    or len(title.encode()) > 30 or any(c in title for c in '"\\')):
-                raise updates.UpdateError('A preset name is 1 to 30 characters, without double quotes or backslashes.')
-            if type(target) is not int or not 60 <= target <= maximum:
-                raise updates.UpdateError(f'A preset temperature is from 60 to {maximum} degrees Fahrenheit.')
-            if (not isinstance(on, list) or not on or len(set(on)) != len(on)
-                    or any(position not in range(1, 5) for position in on)):
-                raise updates.UpdateError('Choose at least one outlet for each preset.')
-            record = dict(known[wanted['position']], title=title.strip(), greeting=title.strip(),
-                          target_temperature=target,
-                          outlets=[{'position': i, 'active': i in on} for i in range(1, 5)])
-            records.append(record)
-        try:
-            if icons:
-                await self._send(compact({'event': 'client-state-desired', 'channel': self._channel,
-                                          'data': compact({'type': 'settings', 'data': {'outlet_icon': icons}})}))
-            for record in records:
-                await self._send(compact({'event': 'client-state-desired', 'channel': self._channel,
-                                          'data': compact({'type': 'preset', 'data': [record]})}))
-            print(self.label, 'was sent', len(records), 'preset(s) and', len(icons), 'outlet icon(s)', flush=True)
-            await self._command('do_settings_report')
-            await self._command('do_shower_report')
-        except (ConnectionError, RuntimeError):
-            raise updates.UpdateError('The shower is not connected.') from None
 
     async def _reconnect_unless_reported(self, reports, owner):
         await asyncio.sleep(REPORT_WAIT)
@@ -691,9 +625,7 @@ def page_app(registrar, allowed):
         sent = registrar.publisher.sent or {}
         shown = dict(flow.view(), update=registrar.updater.view(), images=[], keys=registrar.archive.listing(),
                      serial=registrar.serial, delivery=registrar.allow_updates,
-                     homekit={name: sent.get('homekit_' + name) for name in ('capable', 'enabled', 'paired')},
-                     settings={'icons': list(ICONS), 'outlet_icon': sent.get('outlet_icon'),
-                               'presets': sent.get('presets'), 'max_temperature': sent.get('max_temperature') or 120})
+                     homekit={name: sent.get('homekit_' + name) for name in ('capable', 'enabled', 'paired')})
         if registrar.allow_updates and shown['stage'] in ('registered', 'connected'):
             shown['images'] = registrar.updater.available()
         return shown
@@ -727,18 +659,6 @@ def page_app(registrar, allowed):
         except updates.UpdateError as error:
             return web.json_response(dict(view(), homekit_message=str(error)))
         return web.json_response(view())
-
-    async def configure(request):
-        """Presets and outlet icons, typed on the page."""
-        try:
-            form = await request.json()
-        except ValueError:
-            raise web.HTTPBadRequest() from None
-        try:
-            await registrar.configure(form)
-        except updates.UpdateError as error:
-            return web.json_response(dict(view(), settings_message=str(error)))
-        return web.json_response(dict(view(), settings_message='Sent. The values below are what the shower reports.'))
 
     async def app_link(request):
         try:
@@ -783,7 +703,6 @@ def page_app(registrar, allowed):
     app.router.add_post('/app-link', app_link)
     app.router.add_post('/update', update)
     app.router.add_post('/homekit', homekit)
-    app.router.add_post('/configure', configure)
     app.router.add_post('/keys/export', keys_export)
     app.router.add_post('/keys/import', keys_import)
     return app

@@ -14,9 +14,8 @@ cannot be repaired.
 
 1. Check [Compatibility](compatibility.md): a TS3304 controller on
    Moen firmware 3.3.0, Home Assistant OS, and an Android phone.
-2. Write down what you want to keep: preset names, temperatures and
-   outlets, the outlet icons, maximum temperature and units. The
-   factory reset removes them. You set them again in step 4.
+2. Write down what you want to keep: presets, outlet icons, maximum
+   temperature and units. The factory reset removes them.
 3. Make sure nobody will use the shower until you have finished.
 
 Every step that sends something to the shower needs it **off, with
@@ -44,7 +43,7 @@ Moen**.
 
 **The integration.** Add `https://github.com/pts211/u-by-moen-local`
 as a custom integration repository, install **U by Moen Local** and
-restart Home Assistant. You will set it up in step 8.
+restart Home Assistant. You will set it up in step 7.
 
 **The Android setup app.** Download the latest APK from
 [its releases](https://github.com/pts211/u-by-moen-local-android/releases)
@@ -77,21 +76,7 @@ shows it as connected, with its serial number and firmware 3.3.0. If
 it has not appeared after a few minutes, see
 [If the shower does not connect](#if-the-shower-does-not-connect).
 
-## 4. Name the presets and choose outlet icons
-
-On the converter page, under **Shower settings**:
-
-1. Give each of the two presets a name, a temperature and the outlets
-   it starts.
-2. Choose an icon for each outlet you use: shower head, rain head,
-   hand shower, body spray or tub spout.
-3. Press **Send settings**. The page then shows what the shower
-   reports.
-
-Do this now. After the local firmware is installed, preset names and
-outlet icons can no longer be sent to the shower.
-
-## 5. Back up the shower's keys
+## 4. Back up the shower's keys
 
 Each controller accepts only firmware prepared with its own keys. The
 shower gives them to the converter when it connects, and the page
@@ -102,7 +87,7 @@ somewhere other than this Home Assistant. With it, firmware can be
 prepared for this shower again. The keys do not leave your network
 unless you send them somewhere.
 
-## 6. Turn on local pairing and pair with Home Assistant
+## 5. Turn on local pairing and pair with Home Assistant
 
 Pairing comes before the firmware. Local firmware talks only to its
 paired Home Assistant, so the converter does not send it until the
@@ -119,7 +104,7 @@ shower reports that it is paired.
 The pairing is local and belongs to Home Assistant. No Apple device or
 account is involved.
 
-## 7. Install the firmware
+## 6. Install the firmware
 
 1. On the converter page, under **Controller firmware**, choose
    **Local firmware**, type the shower's serial number to confirm, and
@@ -134,7 +119,7 @@ account is involved.
 From here the shower runs in local mode and no longer contacts the
 converter.
 
-## 8. Finish
+## 7. Finish
 
 1. On the converter page, press **Remove this shower**. Your key
    backup stays valid. You can stop the converter app, and uninstall
@@ -148,7 +133,7 @@ converter.
    hold the bottom side key for five seconds, press **Settings**, pick
    a row with temperature up and down, press **Change**, then **Save**.
    *Outdoor temperature* and *Room controls* start off.
-5. Set the maximum temperature and units again on the controller.
+5. Set up presets, outlets and limits again on the controller.
 6. Check the basics: the time on the screen, a shower started and
    stopped from the controller, the same from Home Assistant, and the
    shower from its own buttons with Home Assistant stopped.

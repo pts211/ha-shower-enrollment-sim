@@ -59,25 +59,21 @@ outlet closed, at each step that sends something to it.
    controller only. The page then shows the shower as connected, with
    its serial number and firmware 3.3.0. If it does not appear within
    a few minutes, reset the controller and do this step again.
-3. **Shower settings.** Name the two presets, set their temperature
-   and which outlets they start, and choose an icon for each outlet.
-   Press **Send settings**. Do this now: after local firmware is
-   installed, preset names and outlet icons can no longer be sent.
-4. **Download key backup.** Each controller accepts firmware made with
+3. **Download key backup.** Each controller accepts firmware made with
    its own keys only. Keep the backup somewhere that is not this Home
    Assistant.
-5. **Turn HomeKit on.** The controller restarts. Give it two minutes.
-6. **Pair the shower** in Home Assistant: Settings, Devices & services,
+4. **Turn HomeKit on.** The controller restarts. Give it two minutes.
+5. **Pair the shower** in Home Assistant: Settings, Devices & services,
    the discovered HomeKit Device, with the HomeKit setup code shown on
    the controller's screen. No Apple device or account is involved. Then press **Check
    again** here. It should say HomeKit is on and the shower is paired.
-7. **Send firmware.** Choose *Local firmware*, type the shower's serial
+6. **Send firmware.** Choose *Local firmware*, type the shower's serial
    number and send. The controller downloads it, checks it, writes it
    beside the firmware it is running and restarts. This can take three
    minutes. The page waits a few more to see that the shower stays
    away, which is what local firmware does, and then says installed.
    Confirm the version in Home Assistant.
-8. **Remove this shower** to free the app for another one. Your key
+7. **Remove this shower** to free the app for another one. Your key
    backup stays valid. The app can now be stopped.
 
 The firmware step is refused until the shower reports that it is
