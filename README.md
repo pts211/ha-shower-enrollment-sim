@@ -22,8 +22,8 @@ Or: Settings, Apps, Install app, Repositories, and add
 
 - [U by Moen Local](https://github.com/pts211/u-by-moen-local), the
   Home Assistant integration for a converted shower.
-- The Android setup app, which gives the shower your Wi-Fi details in
-  place of the Moen app. Not published yet.
+- The [Android setup app](https://github.com/pts211/u-by-moen-local-android),
+  which gives the shower your Wi-Fi details in place of the Moen app.
 
 This repository holds the app's code and one firmware patch, which is
 this project's own work and contains none of Moen's firmware. It holds
