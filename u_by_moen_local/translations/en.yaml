@@ -1,0 +1,45 @@
+configuration:
+  home_address:
+    name: Home Assistant address
+    description: >-
+      The IPv4 address of this Home Assistant on your home network, for example 192.168.1.20.
+      The shower is told to connect to it directly. The only option most homes need.
+  home_dns:
+    name: DNS name for the address
+    description: >-
+      Leave empty. A public DNS name that answers with the address written in front of it,
+      used with the Home Assistant address. The default is nip.io.
+  api_host:
+    name: Server name
+    description: >-
+      Leave empty when the Home Assistant address is set. The name showers use to reach this app
+      on a network that provides its own DNS entries and port forwarding.
+  cluster:
+    name: Realtime cluster
+    description: >-
+      Leave as it is when the Home Assistant address is set. With a server name, the shower
+      connects to ws-<this>.pusher.com, which your network must answer for.
+  peer:
+    name: Allowed client
+    description: >-
+      Only this address may connect. Empty allows any device on a private network. Use it when
+      the shower reaches Home Assistant through a gateway.
+  publish_entities:
+    name: Publish entities
+    description: Ten read-only entities for the shower while it is on stock firmware, through MQTT.
+  allow_updates:
+    name: Send firmware
+    description: Allow the firmware step. Off, the app only registers the shower and shows its state.
+  serial:
+    name: Serial number (testing)
+    description: Leave empty. Accept one serial number only.
+  allow_unpaired:
+    name: Send without pairing (testing)
+    description: Leave off. Sends local firmware to a shower that is not paired, which cannot then be reached.
+  invitation_sha256:
+    name: Invitation hash (testing)
+    description: Leave empty. Accept one invitation known in advance.
+network:
+  8443/tcp: Registration and firmware download
+  8444/tcp: Realtime channel, with a server name
+  844/tcp: Realtime channel, with the Home Assistant address
