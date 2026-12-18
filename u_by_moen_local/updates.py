@@ -57,8 +57,16 @@ IMAGES = {
         label='Local firmware 3.5.5', reports='3.5.5', request_as='3.5.5', runs_on=('3.3.0',), local=True),
 }
 # Patches ship with the app. Run from the project's own repository they are beside their builds.
-PATCH_DIRS = (Path(__file__).resolve().parent / 'patches',
-              *sorted(Path(__file__).resolve().parents[3].glob('images/cfw-*')))
+def patch_dirs(here):
+    """Where patches are looked for: beside the app, and in the project's repository when run from it.
+
+    In the container the app is /app, which has no repository above it."""
+    here = Path(here)
+    above = here.parents[2] if len(here.parents) > 2 else None
+    return (here / 'patches', *(sorted(above.glob('images/cfw-*')) if above else ()))
+
+
+PATCH_DIRS = patch_dirs(Path(__file__).resolve().parent)
 
 
 class UpdateError(Exception):
