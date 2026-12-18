@@ -1,6 +1,6 @@
 name: Local Control for U by Moen
 slug: u_by_moen_local
-version: "1.2.0"
+version: "1.3.2"
 description: Unofficial. Moves a U by Moen shower to local control. Not affiliated with or endorsed by Moen.
 arch: [amd64, aarch64]
 startup: application
@@ -12,7 +12,7 @@ panel_icon: mdi:shower-head
 # Broker settings for the optional read-only entities. No Core API access.
 services:
   - mqtt:want
-# The owner places firmware images here. Nothing is downloaded.
+# The stock image goes here. Nothing is downloaded. Local firmware is made from it and a patch in the app.
 map:
   - type: app_config
     read_only: true

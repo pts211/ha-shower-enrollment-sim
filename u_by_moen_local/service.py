@@ -134,6 +134,13 @@ def ws_frame(text):
 
 
 IDLE_SECONDS = 180  # the client is told 120 and pings when idle
+# A connection is nobody's until its subscription is authorized. Until then it may not stay
+# long, and only a few may wait at once, so a controller that is not this service's shower
+# cannot hold the place of the one that is.
+PENDING_SECONDS = 30
+PENDING_LIMIT = 4
+AUTHORIZED_SECONDS = 60
+REPORT_WAIT = 8      # seconds a requested report may take before the shower is asked to reconnect
 
 
 async def ws_read(reader, limit=16384):
@@ -201,10 +208,12 @@ class Registrar:
         self.live = dict(connected=False, subscribed=False, sessions=0, reports=0,
                          firmware=None, ping_sent=False, pong=False)
         self._ping = None
-        self._authorized = False  # a credential-checked channel request since the last subscribe
+        self._authorized = {}     # socket id -> expiry, from credential-checked channel requests
+        self._pending = 0         # connections not yet subscribed
+        self.named_authorizations = 0  # channel requests that named their connection, since start
         self._writer = None
         self._owner = None        # the session that owns the live state
-        self._challenger = False  # one more connection may wait to replace a dead session
+        self._refresh = None      # a task that makes the shower reconnect if a requested report does not come
         self._send = None         # sends one event to the live session
         self._channel = None
         self.flow = setup_flow.SetupFlow(self, self.serial, 'https://' + api_host, digest)
@@ -268,7 +277,7 @@ class Registrar:
                 'api_port': int(self.api_host.partition(':')[2] or 443), 'registered': self.state['token'] is not None,
                 'registrations': self.state['registrations'],
                 'returns': self.state['returns'], 'auth_checks': self.state['auth_checks'],
-                'rejected': self.rejected, **self.live, 'entities': self.publisher.sent,
+                'rejected': self.rejected, 'named_authorizations': self.named_authorizations, **self.live, 'entities': self.publisher.sent,
                 'setup': self.flow.stage, 'keys_held': self.archive.get(self.serial) is not None,
                 'allow_updates': self.allow_updates, 'update': self.updater.view()}
 
@@ -325,6 +334,19 @@ class Registrar:
             await self._command('do_shower_report')
         except (ConnectionError, RuntimeError):
             raise updates.UpdateError('The shower is not connected.') from None
+        if not enable:
+            # On controller A (2026-12-18) these requests brought no report, and the pairing was
+            # learned only when it reconnected. So if none comes, make it reconnect: a stock
+            # controller is back within seconds and reports everything when it subscribes.
+            if self._refresh and not self._refresh.done():
+                self._refresh.cancel()
+            self._refresh = asyncio.ensure_future(self._reconnect_unless_reported(live['reports'], self._owner))
+
+    async def _reconnect_unless_reported(self, reports, owner):
+        await asyncio.sleep(REPORT_WAIT)
+        if self._owner is owner and self._writer and self.live['reports'] == reports and not self.updater.busy():
+            print(self.label, 'sent no report when asked. Closing its session so that it reconnects', flush=True)
+            self._writer.close()
 
     def refuse(self, why):
         self.rejected += 1
@@ -388,7 +410,14 @@ class Registrar:
                                           'channel': channel}, dumps=compact)
             if request.path == '/v3/pusher-auth':
                 self.state['auth_checks'] += 1
-                self._authorized = True
+                # The stock client names the connection it is authorizing. Only that connection may
+                # then subscribe. A request that names none authorizes the next subscription.
+                # Stock 3.3.0 sends JSON: {"channel_name": ..., "socket_id": ...}.
+                try:
+                    form = json.loads(await request.text())
+                except (ValueError, TypeError, AttributeError):
+                    form = {}
+                self.authorize(form.get('socket_id') if isinstance(form, dict) else None)
                 self.save()
                 print(self.label, 'authorized a channel with its saved credential', flush=True)
                 return web.json_response({'auth': APP_KEY + ':' + secrets.token_hex(32)}, dumps=compact)
@@ -409,21 +438,37 @@ class Registrar:
         raise web.HTTPNotFound()  # includes diagnostics uploads, which are not kept
 
     # ---- realtime channel
+    def authorize(self, socket_id=None):
+        now = time.monotonic()
+        self._authorized = {key: expiry for key, expiry in self._authorized.items() if expiry > now}
+        named = isinstance(socket_id, str) and 0 < len(socket_id) <= 40
+        self.named_authorizations += named
+        if len(self._authorized) < 16:
+            self._authorized[socket_id if named else None] = now + AUTHORIZED_SECONDS
+
+    def _take(self, socket_id):
+        """Use up the authorization for this connection, or the one that named no connection."""
+        now = time.monotonic()
+        for key in (socket_id, None):
+            if self._authorized.pop(key, 0) > now:
+                return True
+        return False
+
     async def realtime(self, reader, writer):
         """One Pusher-style session. The upgrade reply must end with the accept header."""
         live = self.live
         mine = False
         me = object()
-        # A controller that lost power leaves its old connection open here. Its next
-        # connection waits as a challenger and takes over once its subscription is
-        # authorized with the saved credential.
-        challenger = False
+        # A connection owns nothing until its subscription is authorized with the saved credential.
+        # That covers a controller that lost power and left its old connection open here, and a
+        # controller that is not this service's shower at all: neither can displace or block.
+        pending = False
         try:
-            if not self.allowed(writer.get_extra_info('peername')[0]) or (live['connected'] and self._challenger):
+            if not self.allowed(writer.get_extra_info('peername')[0]) or self._pending >= PENDING_LIMIT:
                 self.rejected += 1
                 return
-            if live['connected']:
-                challenger = self._challenger = True
+            self._pending += 1
+            pending = True
             head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 15)
             lines = head.decode('latin1').split('\r\n')
             headers = {k.strip().lower(): v.strip()
@@ -451,9 +496,6 @@ class Registrar:
                     writer.write(ws_frame(text))
                     await writer.drain()
 
-            if not challenger:
-                own()
-
             socket_id = f'{secrets.randbelow(900000) + 100000}.{secrets.randbelow(9000000) + 1000000}'
             await send(compact({'event': 'pusher:connection_established',
                                 'data': compact({'socket_id': socket_id, 'activity_timeout': 120})}))
@@ -461,7 +503,8 @@ class Registrar:
             subscribed = None
             while True:
                 # The stock client pings when idle. Silence means the connection is dead.
-                fin, op, payload = await asyncio.wait_for(ws_read(reader), IDLE_SECONDS)
+                fin, op, payload = await asyncio.wait_for(
+                    ws_read(reader), IDLE_SECONDS if subscribed else PENDING_SECONDS)
                 if op == 8:
                     break
                 if op == 9:
@@ -487,19 +530,22 @@ class Registrar:
                 elif name == 'pusher:subscribe':
                     channel = (event.get('data') or {}).get('channel')
                     # The stock client may prefix the issued name, as Pusher private channels do.
-                    authorized, self._authorized = self._authorized, False
-                    if not authorized or not isinstance(channel, str) or len(channel) > 64 \
+                    # The channel is checked first, so that a connection naming another channel
+                    # cannot use up an authorization that was not made for it.
+                    if subscribed is not None or not isinstance(channel, str) or len(channel) > 64 \
                             or not secrets.compare_digest(
-                            digest(channel.removeprefix('private-')), self.state['channel']):
+                            digest(channel.removeprefix('private-')), self.state['channel']) \
+                            or not self._take(socket_id):
                         self.rejected += 1
                         print('Refused: channel not authorized', flush=True)
                         break
                     subscribed = channel
-                    if not mine:
-                        stale = self._writer
-                        own()
-                        if stale:
-                            stale.close()
+                    stale = self._writer
+                    own()
+                    self._pending -= 1
+                    pending = False
+                    if stale:
+                        stale.close()
                         print('Replaced a realtime session that had gone quiet', flush=True)
                     await send(compact({'event': 'pusher_internal:subscription_succeeded',
                                         'data': '{}', 'channel': channel}))
@@ -545,12 +591,16 @@ class Registrar:
                 asyncio.TimeoutError, ValueError):
             pass
         finally:
-            if challenger:
-                self._challenger = False
+            if pending:
+                self._pending -= 1
             if mine and self._owner is me:
                 live.update(connected=False, subscribed=False)
                 self._writer = self._owner = self._send = self._channel = None
                 self.publisher.update(False)
+                before = self.updater.stage
+                self.updater.closed()
+                if self.updater.stage != before:
+                    print(self.label, 'closed its session after the download: install', self.updater.stage, flush=True)
                 print('Realtime session closed', flush=True)
             writer.close()
 

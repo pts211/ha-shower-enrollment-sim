@@ -6,8 +6,11 @@ This module packs an owner-supplied image for that controller and hands
 it out once.
 
 Limits built in:
-- Only images whose SHA-256 is in `IMAGES` are ever packed. The image
-  file comes from the app's configuration folder. Nothing is downloaded.
+- Only images whose SHA-256 is in `IMAGES` are ever packed. Nothing is downloaded.
+  The stock image comes from the app's configuration folder, where the owner puts it.
+  This project's own firmware is not an image file: it is made at the moment of
+  delivery by applying a patch that ships with the app to that stock image, and is
+  sent only if the result has the SHA-256 the list names.
 - One package at a time, served once, to a request that carries the
   shower's own credential. It expires if it is not fetched.
 - Controller firmware only. There is no valve, Wi-Fi or resource image here.
@@ -22,9 +25,18 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 
+try:
+    from . import patching
+except ImportError:
+    import patching
+
 KEY_FIELDS = ('signing_key', 'verification_key', 'encrypt_decrypt_key')
 EXPIRY = 600       # seconds an offered package waits for its download
 SETTLE = 900       # seconds allowed from download to the controller's return
+# Local firmware does not come back here. If the controller closes its session after the
+# download and stays away this long, it restarted on what it was sent: a stock controller that
+# rejected a package stays connected and asks again within seconds.
+AWAY = 240
 
 # Plaintext controller images this service may deliver, by SHA-256.
 #   reports     the version the image reports once it runs
@@ -39,10 +51,14 @@ IMAGES = {
     'c52848d41d4f27e7c3e07cb37ae116505a5443ef1cbaff61c584d9651bd43235': dict(
         file='cfw-3.3.0.decrypted.bin', label='Stock 3.3.0, repacked for this controller',
         reports='3.3.0', request_as='3.3.1', runs_on=('3.3.0',)),
-    '31340e367642689f5247dbc0f81ead5cf0f5c5b500475aeef5c0b1be93ec88b4': dict(
-        file='cfw-3.5.3.plain.bin', label='Local firmware 3.5.3',
-        reports='3.5.3', request_as='3.5.3', runs_on=('3.3.0',), local=True),
+    # Made from the stock image above and a patch. There is no image file for it.
+    '63a50853f4ad6c20d47b29f70d36d6f81f73e018d731296cc4d710b09fbafcea': dict(
+        patch='cfw-3.5.5.ulpatch', base='c52848d41d4f27e7c3e07cb37ae116505a5443ef1cbaff61c584d9651bd43235',
+        label='Local firmware 3.5.5', reports='3.5.5', request_as='3.5.5', runs_on=('3.3.0',), local=True),
 }
+# Patches ship with the app. Run from the project's own repository they are beside their builds.
+PATCH_DIRS = (Path(__file__).resolve().parent / 'patches',
+              *sorted(Path(__file__).resolve().parents[3].glob('images/cfw-*')))
 
 
 class UpdateError(Exception):
@@ -84,8 +100,9 @@ def pack(image, keys, nonce=None):
 class Updater:
     """One delivery at a time: offered, downloaded, succeeded, installed or failed."""
 
-    def __init__(self, config, serial, clock=time.monotonic):
+    def __init__(self, config, serial, clock=time.monotonic, patches=PATCH_DIRS):
         self.config = Path(config) if config else None
+        self.patches = [Path(folder) for folder in patches]
         self.serial, self.clock = serial, clock
         self.reset()
 
@@ -97,21 +114,64 @@ class Updater:
         self.deadline = 0
         self.session = None    # the session count when the command went out
 
+    def _file(self, digest):
+        """An allowed image file from the configuration folder, or None when absent or not the one listed."""
+        image = IMAGES.get(digest)
+        if image is None or 'file' not in image or self.config is None:
+            return None
+        path = self.config / image['file']
+        if not path.is_file():
+            return None
+        data = path.read_bytes()
+        return data if hashlib.sha256(data).hexdigest() == digest else None
+
+    def _patch(self, image):
+        for folder in self.patches:
+            path = folder / image['patch']
+            if path.is_file():
+                return path.read_bytes()
+        return None
+
+    def plain(self, digest):
+        """The plain image for one allowed entry, from its file or made from the stock image and a patch."""
+        image = IMAGES.get(digest)
+        if image is None or self.config is None:
+            raise UpdateError('That image is not on the allowed list.')
+        if 'patch' not in image:
+            data = self._file(digest)
+            if data is None:
+                raise UpdateError('The image file is not in the configuration folder, or is not the expected one.')
+            return data
+        stock, patch = self._file(image['base']), self._patch(image)
+        if stock is None:
+            raise UpdateError(f"The stock image {IMAGES[image['base']]['file']} is not in the configuration "
+                              'folder, or is not the expected one.')
+        if patch is None:
+            raise UpdateError('The firmware patch is missing from this app.')
+        try:
+            made = patching.apply(stock, patch)
+        except patching.PatchError as error:
+            raise UpdateError(str(error)) from None
+        if hashlib.sha256(made).hexdigest() != digest:
+            raise UpdateError('The patched firmware is not the one on the allowed list. Nothing was sent.')
+        return made
+
     def available(self):
-        """Allowed images present in the configuration folder."""
+        """Allowed images that can be delivered now: the file is present, or the stock image and the patch are."""
         found = []
         if self.config is None:
             return found
         for digest, image in IMAGES.items():
-            path = self.config / image['file']
-            if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+            ready = self._file(image['base']) is not None and self._patch(image) is not None \
+                if 'patch' in image else self._file(digest) is not None
+            if ready:
                 found.append(dict(id=digest, label=image['label'], reports=image['reports'],
                                   runs_on=list(image['runs_on']), local=bool(image.get('local'))))
         return found
 
     def busy(self):
         self._expire()
-        return self.stage in ('offered', 'downloaded', 'succeeded')
+        return self.stage in ('offered', 'downloaded', 'succeeded', 'restarting')
 
     def prepare(self, image_id, keys, running, session):
         """Pack an allowed image for this controller. Returns the version to request."""
@@ -125,12 +185,7 @@ class Updater:
         if keys is None:
             raise UpdateError("This shower's firmware keys are not in the key archive. Restore them from a "
                               'key backup, or remove the shower and set it up again.')
-        path = self.config / image['file']
-        if not path.is_file():
-            raise UpdateError('The image file is not in the configuration folder.')
-        plain = path.read_bytes()
-        if hashlib.sha256(plain).hexdigest() != image_id:
-            raise UpdateError('The image file does not match the allowed list.')
+        plain = self.plain(image_id)
         self.reset('offered')
         self.image, self.session = image, session
         self.package = pack(plain, keys)
@@ -141,6 +196,12 @@ class Updater:
     def fetch(self, path):
         """The package for this request path, once. None otherwise."""
         self._expire()
+        if self.stage == 'downloaded' and path == self.path and self.image.get('local'):
+            # The stock client asks again ten seconds after an install that failed. For local firmware
+            # that is the only word of a failure there may be: see `closed`.
+            self.reset('failed', 'The controller asked for the package a second time: its install failed. '
+                                 'Nothing was installed.')
+            return None
         if self.stage != 'offered' or path != self.path:
             return None
         package, self.package = self.package, None
@@ -166,8 +227,23 @@ class Updater:
         """A state report. A return on a new session with the expected version ends the delivery."""
         if self.stage == 'succeeded' and session != self.session and version == self.image['reports']:
             self.reset('installed', f'The controller restarted on firmware {version}.')
+        elif self.stage == 'restarting' and session != self.session:
+            # It is back, so it is not on local firmware.
+            self.reset('failed', f'The controller came back on firmware {version}. The new firmware did not start.')
+
+    def closed(self):
+        """The controller's session ended. After a download of local firmware that is the restart.
+
+        Controller A installed 3.5.3 on 2026-12-18 and its success message never arrived here, so
+        the message cannot be the only evidence."""
+        if self.stage in ('downloaded', 'succeeded') and self.image and self.image.get('local'):
+            self.stage, self.deadline = 'restarting', self.clock() + AWAY
 
     def _expire(self):
+        if self.stage == 'restarting' and self.clock() > self.deadline:
+            self.reset('installed', f"The controller restarted after the download and has not come back, which is "
+                       f"what firmware {self.image['reports']} does: it runs in local mode. Confirm the version "
+                       'in Home Assistant, through its HomeKit pairing.')
         if self.stage in ('offered', 'downloaded', 'succeeded') and self.clock() > self.deadline:
             self.reset('failed', {'offered': 'The controller did not fetch the package.',
                                   'downloaded': 'The controller fetched the package and did not report a result.',
