@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.7
+
+- **Shower settings**: name the two presets, set their temperature and outlets, and choose an
+  icon for each outlet, before the firmware is sent.
+
 ## 1.3.6
 
 - Local firmware 3.5.6: the controller no longer restarts once an hour.

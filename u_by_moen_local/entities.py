@@ -12,6 +12,27 @@ PORTS = range(1, 5)
 PREFIX = 'u_by_moen_local'
 
 
+PRESET_FLAGS = ('timer_enabled', 'timer_ends_shower', 'timer_sounds_alert',
+                'ready_pauses_water', 'ready_pushes_notification', 'ready_sounds_alert')
+
+
+def _preset(record):
+    """One reported preset with exactly the fields the controller takes back, or None."""
+    if not isinstance(record, dict) or record.get('position') not in (1, 2):
+        return None
+    try:
+        rows = record['outlets']
+        kept = {'position': record['position'], 'title': str(record['title'])[:30],
+                'greeting': str(record['greeting'])[:30], 'target_temperature': int(record['target_temperature']),
+                'timer_length': int(record['timer_length']),
+                'outlets': [{'position': i, 'active': bool(next(r['active'] for r in rows if r['position'] == i))}
+                            for i in PORTS]}
+        kept.update({flag: bool(record[flag]) for flag in PRESET_FLAGS})
+    except (KeyError, TypeError, ValueError, StopIteration):
+        return None
+    return kept
+
+
 def project(report, previous):
     """Keep known, well-formed fields of one `client-state-reported` event."""
     state = dict(previous)
@@ -25,6 +46,19 @@ def project(report, previous):
     for name in ('homekit_capable', 'homekit_paired'):
         if type(report.get(name)) is bool:
             state[name] = report[name]
+    # What the converter's Shower settings card shows and builds on: the outlet icons and the
+    # temperature limit from the settings report, the two presets from the shower report.
+    if report.get('type') == 'settings' and isinstance(body, dict):
+        icons = body.get('outlet_icon')
+        if isinstance(icons, list) and all(isinstance(row, dict) and row.get('position') in PORTS
+                                           and type(row.get('icon')) is int and 0 <= row['icon'] <= 6 for row in icons):
+            state['outlet_icon'] = [{'position': row['position'], 'icon': row['icon']} for row in icons]
+        if type(body.get('max_temperature')) is int and 60 <= body['max_temperature'] <= 120:
+            state['max_temperature'] = body['max_temperature']
+    if report.get('type') == 'shower_report' and isinstance(body, dict) and isinstance(body.get('presets'), list):
+        presets = [preset for preset in map(_preset, body['presets']) if preset]
+        if presets:
+            state['presets'] = sorted(presets, key=lambda preset: preset['position'])
     if report.get('type') not in ('state_change', 'shower_report') or not isinstance(body, dict):
         return state
     mode = body.get('current_mode')

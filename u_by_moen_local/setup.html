@@ -76,6 +76,15 @@
     <div id="facts" class="card" hidden>
       <dl id="fact-list"></dl>
     </div>
+    <div id="settings-card" class="card" hidden>
+      <b>Shower settings</b>
+      <p class="note" style="margin:.25rem 0 .5rem">Name the two presets and choose an icon for each outlet. Do this
+        now: once local firmware is installed these can no longer be changed from here. The shower must be off.</p>
+      <p id="settings-status" class="note" style="margin:.25rem 0 .5rem"></p>
+      <div id="settings-presets"></div>
+      <div id="settings-icons"></div>
+      <button id="settings-go" type="button">Send settings</button>
+    </div>
     <div id="homekit-card" class="card" hidden>
       <b>HomeKit pairing</b>
       <p id="homekit-status" class="note" style="margin:.25rem 0 .5rem"></p>
@@ -142,6 +151,7 @@ function render(view) {
   $('app-copy').hidden = $('app-open').hidden;
   renderUpdate(view);
   renderHomekit(view);
+  renderSettings(view);
   renderKeys(view);
   const e = view.entities || {};
   const facts = [['Serial', view.serial], ['Firmware', view.firmware], ['Mode', e.mode],
@@ -156,6 +166,55 @@ function render(view) {
     return [dt, dd];
   }));
 }
+
+let settingsBuilt = false;
+function renderSettings(view) {
+  const st = view.settings || {}, icons = st.icons || [];
+  const stock = view.firmware === '3.3.0';
+  $('settings-card').hidden = !(view.stage === 'connected' && stock);
+  const presets = st.presets || [], shown = st.outlet_icon || [];
+  $('settings-status').textContent = view.settings_message || (presets.length
+    ? 'The shower reports: ' + presets.map(p => `preset ${p.position} "${p.title}" at ${p.target_temperature} °F`).join(', ') + '.'
+    : 'The shower has not reported its presets yet. Press Check again below.');
+  if (settingsBuilt || !icons.length) return;
+  settingsBuilt = true;
+  const make = (tag, props = {}, ...kids) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...kids);
+    return node;
+  };
+  for (const n of [1, 2]) {
+    const was = presets.find(p => p.position === n) || {};
+    const boxes = [1, 2, 3, 4].map(i => make('label', { style: 'display:inline-block;font-weight:400;margin:.25rem 1rem .25rem 0' },
+      make('input', { type: 'checkbox', id: `preset-${n}-outlet-${i}`, style: 'width:auto;margin-right:.35rem',
+                      checked: was.outlets ? !!(was.outlets.find(o => o.position === i) || {}).active : i === 1 }),
+      `Outlet ${i}`));
+    $('settings-presets').append(
+      make('label', { htmlFor: `preset-${n}-title` }, `Preset ${n} name`),
+      make('input', { id: `preset-${n}-title`, maxLength: 30, autocomplete: 'off', value: was.title || '' }),
+      make('label', { htmlFor: `preset-${n}-temp` }, `Preset ${n} temperature (°F)`),
+      make('input', { id: `preset-${n}-temp`, type: 'number', min: 60, max: st.max_temperature || 120,
+                      value: was.target_temperature || 100 }),
+      make('div', {}, ...boxes));
+  }
+  for (const i of [1, 2, 3, 4]) {
+    const now = (shown.find(o => o.position === i) || {}).icon;
+    const select = make('select', { id: `icon-${i}` }, make('option', { value: '' }, 'Leave as it is'),
+      ...icons.map((name, k) => make('option', { value: k, selected: k === now }, name)));
+    $('settings-icons').append(make('label', { htmlFor: `icon-${i}` }, `Outlet ${i} icon`), select);
+  }
+}
+$('settings-go').addEventListener('click', async () => {
+  $('settings-go').disabled = true;
+  const presets = [1, 2].filter(n => $(`preset-${n}-title`).value.trim()).map(n => ({
+    position: n, title: $(`preset-${n}-title`).value.trim(), target_temperature: Number($(`preset-${n}-temp`).value),
+    outlets: [1, 2, 3, 4].filter(i => $(`preset-${n}-outlet-${i}`).checked) }));
+  const outlet_icon = [1, 2, 3, 4].filter(i => $(`icon-${i}`).value !== '').map(i => ({ position: i, icon: Number($(`icon-${i}`).value) }));
+  const { data } = await api('configure', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                           body: JSON.stringify({ presets, outlet_icon }) });
+  $('settings-go').disabled = false;
+  if (data) render(data);
+});
 
 function renderHomekit(view) {
   const h = view.homekit || {};
